@@ -1,0 +1,31 @@
+@import "tailwindcss";
+
+@theme {
+  --color-slate-850: #131d31;
+}
+
+@layer utilities {
+  .pb-safe {
+    padding-bottom: env(safe-area-inset-bottom, 16px);
+  }
+  .font-display {
+    font-family: 'Barlow Condensed', 'Plus Jakarta Sans', system-ui, sans-serif;
+  }
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+html, body {
+  font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  overflow-x: hidden;
+  -webkit-tap-highlight-color: transparent;
+  background-color: #020617;
+  color: #f8fafc;
+}
+
+/* Ensure autocomplete and dropdown menus have solid dark backgrounds */
+.dropdown-menu-solid {
+  background-color: #0f172a !important;
+  opacity: 1 !important;
+}

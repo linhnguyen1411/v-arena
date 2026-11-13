@@ -1,0 +1,1002 @@
+import React, { useMemo, useState } from 'react';
+import { useClub } from '../context/ClubContext.tsx';
+import { useAuth } from '../context/AuthContext.tsx';
+import { api } from '../services/api.ts';
+import { Club } from '../types/index.ts';
+import { BrandLogo } from './BrandLogo.tsx';
+import { Footer } from './Footer.tsx';
+import {
+  ArrowRight,
+  Award,
+  CalendarCheck2,
+  ChevronRight,
+  Eye,
+  EyeOff,
+  Handshake,
+  Lock,
+  LogIn,
+  MapPin,
+  Menu,
+  PlusCircle,
+  QrCode,
+  Search,
+  ShieldAlert,
+  ShieldCheck,
+  Shuffle,
+  Trophy,
+  User,
+  Users,
+  Wallet,
+  X,
+  Zap,
+} from 'lucide-react';
+
+import heroArenaImg from '../assets/images/hero_multi_sport_arena_1794577191848.jpg';
+import racketActionImg from '../assets/images/sport_racket_action_1794577192240.jpg';
+import outdoorHubImg from '../assets/images/sport_outdoor_hub_1794577192602.jpg';
+import communityCelebrationImg from '../assets/images/community_club_celebration_1794577192849.jpg';
+
+interface HomepageProps {
+  onOpenNewClubModal: () => void;
+}
+
+const NAV_LINKS = [
+  { id: 'sports', label: 'Môn Thể Thao' },
+  { id: 'features', label: 'Tính Năng CLB' },
+  { id: 'proposals', label: 'Đề Xuất Nâng Cao' },
+  { id: 'regions', label: 'CLB Khu Vực' },
+] as const;
+
+const REGION_OPTIONS = [
+  { id: 'all', label: 'Tất cả khu vực', keywords: [] as string[] },
+  { id: 'hcm', label: 'TP. Hồ Chí Minh', keywords: ['hcm', 'hồ chí minh', 'sài gòn', 'quận', 'thủ đức', 'bình thạnh', 'tân bình', 'gò vấp', 'phú nhuận', 'kỳ hòa'] },
+  { id: 'hn', label: 'Hà Nội', keywords: ['hà nội', 'cầu giấy', 'đống đa', 'hoàn kiếm', 'thanh xuân', 'hà đông', 'tây hồ'] },
+  { id: 'dn', label: 'Đà Nẵng', keywords: ['đà nẵng', 'hải châu', 'sơn trà', 'ngũ hành sơn'] },
+  { id: 'southeast', label: 'Bình Dương · Đồng Nai', keywords: ['bình dương', 'đồng nai', 'biên hòa', 'thủ dầu một', 'dĩ an'] },
+];
+
+const SPORT_FILTERS = [
+  { id: 'all', label: 'Mọi bộ môn' },
+  { id: 'badminton', label: 'Cầu lông' },
+  { id: 'pickleball', label: 'Pickleball' },
+  { id: 'tennis', label: 'Tennis' },
+  { id: 'football', label: 'Bóng đá' },
+];
+
+const SETUP_STEPS = [
+  {
+    num: '01',
+    icon: PlusCircle,
+    accent: 'text-emerald-400',
+    title: 'Tạo Không Gian CLB',
+    desc: 'Nhập tên CLB, chọn đường dẫn riêng /ten-clb, thiết lập mật khẩu Admin và mật khẩu xem CLB cho thành viên chỉ trong 30 giây.',
+  },
+  {
+    num: '02',
+    icon: Users,
+    accent: 'text-orange-400',
+    title: 'Thêm Thành Viên',
+    desc: 'Lưu danh sách tay vợt, cầu thủ tham gia sinh hoạt để sẵn sàng ghép cặp đánh đơn 1-1, đánh đôi 2-2 và theo dõi bảng vinh danh.',
+  },
+  {
+    num: '03',
+    icon: Zap,
+    accent: 'text-emerald-400',
+    title: 'Ghi Trận Đấu Đầu Tiên',
+    desc: 'Chọn đội hình lên sân và nhập tỉ số ngay khi kết thúc trận. Tiền quỹ thua trận và bảng thống kê thành tích tự động cập nhật ngay lập tức.',
+  },
+];
+
+const CORE_FEATURES = [
+  {
+    num: '01.',
+    icon: Zap,
+    iconColor: 'text-emerald-400',
+    wide: true,
+    title: 'Ghi Nhanh Trận Đấu & Chốt Quỹ Thua',
+    desc: 'Chọn đội hình 1-1 hoặc 2-2, nhập thẳng tỉ số ngay tại sân. Hệ thống tự động xác định đội thắng thua, tính tiền đóng góp vào quỹ hội và lưu trọn vẹn lịch sử đối đầu.',
+    note: 'Thao tác nhanh gọn, dễ dàng lưu lại mọi trận cầu.',
+  },
+  {
+    num: '02.',
+    icon: Wallet,
+    iconColor: 'text-orange-400',
+    wide: false,
+    title: 'Sổ Quỹ Thu Chi Minh Bạch',
+    desc: 'Ghi chép đầy đủ tiền hội phí, tiền thua trận, tiền thuê sân và mua sắm dụng cụ. Dễ dàng xem báo cáo thu chi theo tuần, tháng, quý, năm.',
+    note: 'Rạch ròi từng khoản thu chi, không còn lo sót sổ cuối tháng',
+  },
+  {
+    num: '03.',
+    icon: Award,
+    iconColor: 'text-amber-400',
+    wide: false,
+    title: 'Bảng Vinh Danh Tuyển Thủ',
+    desc: 'Xếp hạng tự động theo Tỉ lệ thắng cao nhất và Thành viên đóng góp quỹ nhiều nhất, tạo động lực thi đấu mỗi tuần.',
+    note: 'Cập nhật tức thì ngay sau mỗi trận đấu',
+  },
+  {
+    num: '04.',
+    icon: Trophy,
+    iconColor: 'text-emerald-400',
+    wide: false,
+    title: 'Giải Đấu & Chia Bảng Tự Động',
+    desc: 'Khởi tạo giải đấu nội bộ hoặc giao lưu, chia bảng vòng tròn tính điểm và hiệu số bàn thắng/bại rõ ràng.',
+    note: 'Phù hợp giải hội thao cuối tuần & giải quý',
+  },
+  {
+    num: '05.',
+    icon: ShieldCheck,
+    iconColor: 'text-emerald-400',
+    wide: false,
+    title: 'Quản Lý Thành Viên & Sinh Hoạt CLB',
+    desc: 'Lưu giữ hồ sơ tay vợt, cầu thủ, thông tin liên hệ và thành tích cá nhân trong ngôi nhà chung riêng tư của mỗi CLB.',
+    note: 'Ban chủ nhiệm dễ quản lý, thành viên tra cứu mọi lúc',
+  },
+];
+
+const PROPOSED_FEATURES = [
+  {
+    num: '01',
+    icon: CalendarCheck2,
+    title: 'Điểm Danh Buổi Tập & Chia Tiền Sân / Tiền Cầu Tự Động',
+    desc: 'Thành viên bấm "Chốt lịch lên sân" trước giờ chơi. Cuối buổi, hệ thống tự lấy (Tiền sân + Tiền cầu - Quỹ phạt thua) chia đều đúng số người tham gia thực tế.',
+  },
+  {
+    num: '02',
+    icon: Shuffle,
+    title: 'Bốc Thăm Chia Cặp Ngẫu Nhiên & Cân Bằng Trình Độ',
+    desc: 'Chỉ với 1 nút bấm khi tới sân, tự động ghép cặp sao cho tổng điểm trình độ 2 bên cân nhau, hạn chế đụng lại cặp vừa đánh giúp kèo nào cũng kịch tính.',
+  },
+  {
+    num: '03',
+    icon: QrCode,
+    title: 'Nhắc Nợ Quỹ Thông Minh & Tạo Mã VietQR 1 Chạm',
+    desc: 'Tự động tổng hợp phần tiền thiếu cuối tháng của từng thành viên và sinh mã QR chuyển khoản đúng số tiền kèm nội dung tên thành viên.',
+  },
+  {
+    num: '04',
+    icon: Users,
+    title: 'Hệ Thống Điểm Trình Độ Elo / Phân Hạng A - B - C Nội Bộ',
+    desc: 'Thắng cặp mạnh cộng nhiều điểm, thua cặp yếu trừ điểm tương ứng — giúp ban chủ nhiệm phân chia bảng đấu công bằng tuyệt đối khi tổ chức giải.',
+  },
+  {
+    num: '05',
+    icon: Handshake,
+    title: 'Cổng Mời Giao Lưu & Tổ Chức Giải Phong Trào Theo Khu Vực',
+    desc: 'Các CLB cùng quận hoặc thành phố dễ dàng gửi lời mời đá/đánh giao lưu cuối tuần, hoặc mở cổng cho đơn vị tài trợ mời tham dự giải phong trào khu vực.',
+  },
+];
+
+function inferClubSport(club: Club): { id: string; label: string } {
+  const hay = `${club.name} ${club.description || ''} ${club.slug}`.toLowerCase();
+  if (hay.includes('pickle')) return { id: 'pickleball', label: 'Pickleball' };
+  if (hay.includes('tennis')) return { id: 'tennis', label: 'Tennis' };
+  if (hay.includes('bóng đá') || hay.includes('bong da') || hay.includes('fc') || hay.includes('futsal')) {
+    return { id: 'football', label: 'Bóng đá' };
+  }
+  return { id: 'badminton', label: 'Cầu lông' };
+}
+
+function matchesRegion(club: Club, regionId: string): boolean {
+  if (regionId === 'all') return true;
+  const region = REGION_OPTIONS.find(r => r.id === regionId);
+  if (!region) return true;
+  const loc = `${club.location || ''} ${club.name} ${club.description || ''}`.toLowerCase();
+  return region.keywords.some(kw => loc.includes(kw));
+}
+
+export const Homepage: React.FC<HomepageProps> = ({ onOpenNewClubModal }) => {
+  const { clubs, setActiveClub } = useClub();
+  const { isAdminOfClub, hasViewAccessToClub, setClubAdminSession } = useAuth();
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const [loginModalOpen, setLoginModalOpen] = useState(false);
+  const [loginUsername, setLoginUsername] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+  const [showLoginPass, setShowLoginPass] = useState(false);
+  const [loginError, setLoginError] = useState<string | null>(null);
+  const [loginSubmitting, setLoginSubmitting] = useState(false);
+  const [ownedMatches, setOwnedMatches] = useState<Array<{ club: Club; adminToken: string }>>([]);
+
+  const [selectedRegion, setSelectedRegion] = useState('all');
+  const [selectedSport, setSelectedSport] = useState('all');
+  const [searchQuery, setSearchQuery] = useState('');
+
+  const sortedClubs = useMemo(() => {
+    return [...clubs].sort((a, b) => {
+      const aScore = isAdminOfClub(a.id) ? 2 : hasViewAccessToClub(a.id) ? 1 : 0;
+      const bScore = isAdminOfClub(b.id) ? 2 : hasViewAccessToClub(b.id) ? 1 : 0;
+      if (aScore !== bScore) return bScore - aScore;
+      return b.id - a.id;
+    });
+  }, [clubs, isAdminOfClub, hasViewAccessToClub]);
+
+  const filteredClubs = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return sortedClubs.filter(club => {
+      if (!matchesRegion(club, selectedRegion)) return false;
+      const sport = inferClubSport(club);
+      if (selectedSport !== 'all' && sport.id !== selectedSport) return false;
+      if (q) {
+        const hay = `${club.name} ${club.slug} ${club.location || ''} ${club.description || ''}`.toLowerCase();
+        return hay.includes(q);
+      }
+      return true;
+    });
+  }, [sortedClubs, selectedRegion, selectedSport, searchQuery]);
+
+  const openLoginModal = () => {
+    setLoginError(null);
+    setOwnedMatches([]);
+    setLoginModalOpen(true);
+  };
+
+  const handleAdminLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoginError(null);
+    if (!loginUsername.trim() || !loginPassword) {
+      setLoginError('Vui lòng nhập ID đăng nhập và mật khẩu');
+      return;
+    }
+    try {
+      setLoginSubmitting(true);
+      const res = await api.loginAnyClubAdmin(loginUsername.trim(), loginPassword);
+      if (res.multiple && res.matches && res.matches.length > 0) {
+        setOwnedMatches(res.matches);
+        return;
+      }
+      if (res.club && res.adminToken) {
+        setClubAdminSession(res.club.id, res.club.adminUsername || loginUsername.trim(), res.adminToken);
+        setLoginModalOpen(false);
+        setLoginUsername('');
+        setLoginPassword('');
+        setActiveClub(res.club, true);
+      }
+    } catch (err: any) {
+      setLoginError(err.message || 'ID đăng nhập hoặc mật khẩu Admin không đúng');
+    } finally {
+      setLoginSubmitting(false);
+    }
+  };
+
+  const scrollToSection = (id: string) => {
+    setMobileMenuOpen(false);
+    document.getElementById(id)?.scrollIntoView({ behavior: 'smooth' });
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans selection:bg-emerald-500 selection:text-slate-950">
+      <header className="sticky top-0 z-40 bg-slate-950/90 backdrop-blur-md border-b border-slate-800/80">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3 sm:gap-8">
+          <a
+            href="/"
+            onClick={(e) => {
+              e.preventDefault();
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            className="shrink-0 focus:outline-none"
+          >
+            <BrandLogo size="md" />
+          </a>
+
+          <nav className="hidden lg:flex items-center gap-8 text-sm font-semibold text-slate-300">
+            {NAV_LINKS.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => scrollToSection(item.id)}
+                className="hover:text-emerald-400 transition whitespace-nowrap cursor-pointer"
+              >
+                {item.label}
+              </button>
+            ))}
+          </nav>
+
+          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={openLoginModal}
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-2 sm:py-2.5 rounded-lg border border-slate-700 bg-slate-900 hover:border-emerald-500/60 hover:text-emerald-400 text-slate-100 text-xs sm:text-sm font-bold transition cursor-pointer whitespace-nowrap"
+            >
+              <LogIn className="w-4 h-4 shrink-0 text-emerald-400" />
+              <span className="hidden sm:inline">Đăng Nhập CLB</span>
+              <span className="sm:hidden">Đăng nhập</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenNewClubModal}
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-4 py-2 sm:py-2.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs sm:text-sm font-extrabold tracking-tight transition cursor-pointer active:scale-95 whitespace-nowrap shadow-lg shadow-emerald-500/20"
+            >
+              <PlusCircle className="w-4 h-4 shrink-0" />
+              <span className="hidden sm:inline">Tạo Nhanh CLB</span>
+              <span className="sm:hidden">Tạo CLB</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(prev => !prev)}
+              className="lg:hidden p-2 rounded-lg border border-slate-800 bg-slate-900 text-slate-200 hover:text-white cursor-pointer"
+              aria-label="Mở menu điều hướng"
+            >
+              {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+            </button>
+          </div>
+        </div>
+
+        {mobileMenuOpen && (
+          <div className="lg:hidden border-t border-slate-800 bg-slate-950 px-4 py-3 space-y-1.5">
+            {NAV_LINKS.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => scrollToSection(item.id)}
+                className="w-full text-left px-3 py-2.5 rounded-lg text-sm font-semibold text-slate-200 hover:bg-slate-900 hover:text-emerald-400 transition cursor-pointer"
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+        )}
+      </header>
+
+      <main className="flex-1">
+        <section className="relative overflow-hidden border-b border-slate-800/80">
+          <div className="absolute inset-0">
+            <img
+              src={heroArenaImg}
+              alt="Không khí thi đấu cầu lông và pickleball tại nhà thi đấu đa môn V-ARENA"
+              className="w-full h-full object-cover object-center"
+            />
+            <div className="absolute inset-0 bg-gradient-to-r from-slate-950 via-slate-950/90 to-slate-950/55" />
+            <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-transparent to-slate-950/40" />
+          </div>
+
+          <div className="relative max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-14 pb-12 sm:pt-24 sm:pb-20 lg:pt-28 lg:pb-24">
+            <div className="max-w-3xl space-y-5 sm:space-y-6">
+              <p className="text-xs sm:text-sm font-bold uppercase tracking-[0.2em] text-emerald-400">
+                Cầu Lông · Pickleball · Tennis · Bóng Đá Phong Trào
+              </p>
+
+              <h1
+                className="font-display font-extrabold uppercase tracking-tight text-white leading-[0.95]"
+                style={{ fontSize: 'clamp(2.35rem, 6vw, 4.75rem)' }}
+              >
+                Vào Sân Là Chiến.{' '}
+                <span className="text-emerald-400">Quản Lý CLB</span>{' '}
+                <span className="text-orange-400">Chỉ 3 Chạm.</span>
+              </h1>
+
+              <div className="space-y-2.5 max-w-2xl">
+                <p className="text-base sm:text-lg font-bold text-slate-100">
+                  “Giữ Lửa Đam Mê — Chuẩn Hóa Mọi Sân Chơi.”
+                </p>
+                <p className="text-sm sm:text-base text-slate-300 leading-relaxed">
+                  Từ buổi giao lưu hàng tuần đến những giải đấu phong trào cuối tháng, V-ARENA giúp ban chủ nhiệm chốt kèo nhanh,
+                  giữ sổ quỹ rạch ròi và gắn kết cộng đồng thể thao địa phương ngay trên điện thoại.
+                </p>
+              </div>
+
+              <div className="flex flex-col sm:flex-row sm:items-center gap-3 sm:gap-4 pt-2">
+                <button
+                  type="button"
+                  onClick={onOpenNewClubModal}
+                  className="inline-flex items-center justify-center gap-2.5 px-6 py-3.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-sm font-black uppercase tracking-wide transition cursor-pointer shadow-xl shadow-emerald-500/25 active:scale-95"
+                >
+                  <Zap className="w-4 h-4 shrink-0" />
+                  <span>Tạo Không Gian CLB Ngay</span>
+                  <ArrowRight className="w-4 h-4 shrink-0" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={openLoginModal}
+                  className="inline-flex items-center justify-center gap-2 px-5 py-3.5 rounded-lg border border-slate-700 bg-slate-900/90 hover:border-emerald-500/60 text-slate-100 text-sm font-bold transition cursor-pointer"
+                >
+                  <LogIn className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span>Đăng Nhập CLB</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="mt-10 sm:mt-16 pt-7 sm:pt-8 border-t border-slate-800/90 grid grid-cols-2 md:grid-cols-4 gap-5 sm:gap-8">
+              <div>
+                <div className="font-display text-3xl sm:text-4xl font-extrabold text-white tabular-nums">
+                  {clubs.length}
+                </div>
+                <div className="text-xs font-semibold text-slate-400 mt-1">
+                  CLB đang vận hành thực tế
+                </div>
+              </div>
+              <div>
+                <div className="font-display text-3xl sm:text-4xl font-extrabold text-emerald-400 tabular-nums">
+                  3 Giây
+                </div>
+                <div className="text-xs font-semibold text-slate-400 mt-1">
+                  Ghi nhanh trận đấu &amp; cộng quỹ
+                </div>
+              </div>
+              <div>
+                <div className="font-display text-3xl sm:text-4xl font-extrabold text-orange-400 tabular-nums">
+                  4+ Bộ Môn
+                </div>
+                <div className="text-xs font-semibold text-slate-400 mt-1">
+                  Cầu lông, Pickleball, Tennis, Bóng đá
+                </div>
+              </div>
+              <div>
+                <div className="font-display text-3xl sm:text-4xl font-extrabold text-white tabular-nums">
+                  100% Minh Bạch
+                </div>
+                <div className="text-xs font-semibold text-slate-400 mt-1">
+                  Công khai mọi trận đấu &amp; sổ quỹ CLB
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section id="quick-setup" className="py-12 sm:py-20 border-b border-slate-800/70 bg-slate-900/35">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8 sm:space-y-10">
+            <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+              <div className="space-y-2 max-w-2xl">
+                <p className="text-xs font-bold uppercase tracking-[0.2em] text-emerald-400">
+                  Hướng Dẫn Khởi Tạo Nhanh
+                </p>
+                <h2 className="font-display text-3xl sm:text-5xl font-extrabold uppercase tracking-tight text-white">
+                  3 Bước Vận Hành CLB Cho Admin Mới
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenNewClubModal}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs sm:text-sm font-black transition cursor-pointer self-start md:self-auto whitespace-nowrap"
+              >
+                <PlusCircle className="w-4 h-4 shrink-0" />
+                <span>Bắt Đầu Tạo CLB Ngay</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+              {SETUP_STEPS.map((step) => {
+                const Icon = step.icon;
+                return (
+                  <div
+                    key={step.num}
+                    className="rounded-xl border border-slate-800 bg-slate-950/90 p-5 sm:p-6 flex flex-col justify-between gap-4"
+                  >
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between gap-3">
+                        <span className={`font-display text-2xl font-extrabold tabular-nums ${step.accent}`}>
+                          Bước {step.num}
+                        </span>
+                        <div className="w-9 h-9 rounded-lg bg-slate-900 border border-slate-800 flex items-center justify-center shrink-0">
+                          <Icon className={`w-4 h-4 ${step.accent}`} />
+                        </div>
+                      </div>
+                      <h3 className="text-lg font-extrabold text-white">
+                        {step.title}
+                      </h3>
+                      <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
+                        {step.desc}
+                      </p>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </section>
+
+        <section id="sports" className="py-14 sm:py-24 border-b border-slate-800/70 bg-slate-950">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-10 sm:space-y-12">
+            <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+              <div className="space-y-2 max-w-2xl">
+                <p className="text-xs font-bold uppercase tracking-[0.2em] text-orange-400">
+                  Đa Bộ Môn Thể Thao
+                </p>
+                <h2 className="font-display text-3xl sm:text-5xl font-extrabold uppercase tracking-tight text-white">
+                  Một Nền Tảng — Phù Hợp Mọi Sân Đấu
+                </h2>
+              </div>
+              <p className="text-sm text-slate-400 max-w-md">
+                Thiết kế tối giản cho cả cô chú trung niên lẫn các bạn trẻ gen Z. Mở máy lên là ghi tỉ số và chốt quỹ trong vài giây.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+              <div className="lg:col-span-6 rounded-xl border border-slate-800 bg-slate-900 overflow-hidden flex flex-col">
+                <div className="aspect-[16/10] w-full overflow-hidden bg-slate-950">
+                  <img
+                    src={racketActionImg}
+                    alt="Thi đấu Cầu lông và Pickleball tại CLB phong trào"
+                    className="w-full h-full object-cover"
+                  />
+                </div>
+                <div className="p-5 sm:p-6 grid grid-cols-1 sm:grid-cols-2 gap-6 flex-1">
+                  <div className="space-y-2">
+                    <div className="text-xs font-bold uppercase tracking-wider text-emerald-400">
+                      01 · Cầu Lông (Badminton)
+                    </div>
+                    <h3 className="text-lg font-extrabold text-white">Đơn 1-1 &amp; Đôi 2-2</h3>
+                    <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
+                      Ghi nhanh tỉ số từng trận đơn hay đôi, tự động tính tiền thua theo mức quy định và tổng kết tiền cầu cuối buổi chỉ trong tích tắc.
+                    </p>
+                  </div>
+                  <div className="space-y-2 sm:border-l sm:border-slate-800 sm:pl-6">
+                    <div className="text-xs font-bold uppercase tracking-wider text-orange-400">
+                      02 · Pickleball
+                    </div>
+                    <h3 className="text-lg font-extrabold text-white">Xoay Vòng Cực Nhanh</h3>
+                    <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
+                      Chạm 11 hoặc 15 điểm chỉ với 1 lần nhập, tự động cập nhật bảng vinh danh tỉ lệ thắng cho hội nhóm chơi sân mỗi tối.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="lg:col-span-6 rounded-xl border border-slate-800 bg-slate-900 overflow-hidden flex flex-col">
+                <div className="aspect-[16/10] w-full overflow-hidden bg-slate-950">
+                  <img
+                    src={outdoorHubImg}
+                    alt="Sân Tennis và sân Bóng đá mini ngoài trời vào buổi tối"
+                    className="w-full h-full object-cover"
+                  />
+                </div>
+                <div className="p-5 sm:p-6 grid grid-cols-1 sm:grid-cols-2 gap-6 flex-1">
+                  <div className="space-y-2">
+                    <div className="text-xs font-bold uppercase tracking-wider text-emerald-400">
+                      03 · Tennis
+                    </div>
+                    <h3 className="text-lg font-extrabold text-white">Theo Dõi Quỹ Sân &amp; Kèo</h3>
+                    <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
+                      Quản lý lịch đánh cố định, ghi kết quả set đấu ngắn (6-4, 7-5), công khai từng khoản thu hội phí tháng/quý.
+                    </p>
+                  </div>
+                  <div className="space-y-2 sm:border-l sm:border-slate-800 sm:pl-6">
+                    <div className="text-xs font-bold uppercase tracking-wider text-orange-400">
+                      04 · Bóng Đá (5 · 7 · 11)
+                    </div>
+                    <h3 className="text-lg font-extrabold text-white">Chia Tiền Sân &amp; Tiền Nước</h3>
+                    <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
+                      Ghi kết quả trận giao hữu, quản lý quỹ đội bóng minh bạch thu/chi từng trận, dễ dàng mời kèo các đội cùng quận.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section id="features" className="py-14 sm:py-24 border-b border-slate-800/70 bg-slate-900/30">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-10 sm:space-y-12">
+            <div className="max-w-2xl space-y-2">
+              <p className="text-xs font-bold uppercase tracking-[0.2em] text-emerald-400">
+                Vận Hành CLB Tinh Gọn
+              </p>
+              <h2 className="font-display text-3xl sm:text-5xl font-extrabold uppercase tracking-tight text-white">
+                5 Công Cụ Thiết Yếu — Ai Cũng Dùng Được Ngay
+              </h2>
+              <p className="text-sm text-slate-400">
+                Không cần cài app phức tạp, không cần biết Excel. Mọi thao tác được tối ưu cho điện thoại ngay tại sân.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+              {CORE_FEATURES.map((feat) => {
+                const Icon = feat.icon;
+                return (
+                  <div
+                    key={feat.num}
+                    className={`${feat.wide ? 'lg:col-span-2' : ''} rounded-xl border border-slate-800 bg-slate-950/90 p-5 sm:p-7 flex flex-col justify-between gap-4`}
+                  >
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-4">
+                        <span className="font-mono text-xs font-bold text-emerald-400">{feat.num}</span>
+                        <Icon className={`w-5 h-5 shrink-0 ${feat.iconColor}`} />
+                      </div>
+                      <h3 className={`${feat.wide ? 'text-xl' : 'text-lg'} font-extrabold text-white`}>
+                        {feat.title}
+                      </h3>
+                      <p className={`text-sm text-slate-400 leading-relaxed ${feat.wide ? 'max-w-2xl' : ''}`}>
+                        {feat.desc}
+                      </p>
+                    </div>
+                    <div className="text-xs text-slate-500 pt-3 border-t border-slate-800/80">
+                      {feat.note}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </section>
+
+        <section id="proposals" className="py-14 sm:py-24 border-b border-slate-800/70 bg-slate-950">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-center">
+              <div className="lg:col-span-5 space-y-6">
+                <div className="space-y-3">
+                  <p className="text-xs font-bold uppercase tracking-[0.2em] text-orange-400">
+                    Đề Xuất Mở Rộng Cho CLB
+                  </p>
+                  <h2 className="font-display text-3xl sm:text-5xl font-extrabold uppercase tracking-tight text-white">
+                    5 Tính Năng Nâng Tầm Vận Hành CLB
+                  </h2>
+                  <p className="text-sm text-slate-400 leading-relaxed">
+                    Dựa trên nhu cầu thực tế của hàng trăm hội nhóm Cầu lông, Pickleball, Tennis và Bóng đá phong trào,
+                    đây là 5 module mở rộng giúp chủ CLB tiết kiệm tối đa thời gian quản lý.
+                  </p>
+                </div>
+
+                <div className="rounded-xl overflow-hidden border border-slate-800 bg-slate-900">
+                  <img
+                    src={communityCelebrationImg}
+                    alt="Thành viên CLB thể thao ăn mừng sau giải đấu giao lưu cộng đồng"
+                    className="w-full aspect-[4/3] object-cover"
+                  />
+                </div>
+              </div>
+
+              <div className="lg:col-span-7 space-y-4">
+                {PROPOSED_FEATURES.map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <div
+                      key={item.num}
+                      className="rounded-xl border border-slate-800 bg-slate-900/60 hover:border-emerald-500/40 p-4 sm:p-5 transition flex items-start gap-3.5 sm:gap-4"
+                    >
+                      <div className="w-10 h-10 rounded-lg bg-slate-950 border border-slate-800 flex items-center justify-center shrink-0 text-emerald-400">
+                        <Icon className="w-5 h-5" />
+                      </div>
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex items-baseline gap-2">
+                          <span className="font-mono text-xs font-bold text-orange-400 shrink-0">{item.num}</span>
+                          <h3 className="text-sm sm:text-base font-extrabold text-white">{item.title}</h3>
+                        </div>
+                        <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">{item.desc}</p>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section id="regions" className="py-14 sm:py-24 bg-slate-900/40 border-b border-slate-800/70">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
+            <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-5">
+              <div className="space-y-2 max-w-2xl">
+                <p className="text-xs font-bold uppercase tracking-[0.2em] text-emerald-400">
+                  Khoanh Vùng Địa Lý &amp; Giao Lưu Phong Trào
+                </p>
+                <h2 className="font-display text-3xl sm:text-5xl font-extrabold uppercase tracking-tight text-white">
+                  Danh Bạ CLB Theo Khu Vực
+                </h2>
+                <p className="text-sm text-slate-400">
+                  Phân nhóm CLB theo tỉnh thành và quận huyện để các đơn vị tổ chức giải đấu hoặc đội bạn dễ dàng tìm kiếm, mời gọi giao lưu cọ xát.
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={onOpenNewClubModal}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 text-xs sm:text-sm font-black transition cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                <PlusCircle className="w-4 h-4 shrink-0" />
+                <span>Đăng Ký CLB Vào Khu Vực</span>
+              </button>
+            </div>
+
+            <div className="rounded-xl border border-slate-800 bg-slate-950 p-4 sm:p-5 space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+                <div className="md:col-span-5 relative">
+                  <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Tìm tên CLB, đường dẫn /ten-clb hoặc tên sân..."
+                    className="w-full bg-slate-900 border border-slate-800 rounded-lg pl-10 pr-4 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+
+                <div className="md:col-span-7 flex flex-wrap items-center gap-2">
+                  {REGION_OPTIONS.map((region) => {
+                    const active = selectedRegion === region.id;
+                    return (
+                      <button
+                        key={region.id}
+                        type="button"
+                        onClick={() => setSelectedRegion(region.id)}
+                        className={`px-3 py-2 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap ${
+                          active
+                            ? 'bg-emerald-500 text-slate-950'
+                            : 'bg-slate-900 border border-slate-800 text-slate-300 hover:border-slate-700'
+                        }`}
+                      >
+                        {region.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-800/80">
+                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                  <span className="text-xs font-semibold text-slate-500 mr-1">Bộ môn:</span>
+                  {SPORT_FILTERS.map((sport) => {
+                    const active = selectedSport === sport.id;
+                    return (
+                      <button
+                        key={sport.id}
+                        type="button"
+                        onClick={() => setSelectedSport(sport.id)}
+                        className={`px-2.5 py-1.5 rounded-md text-xs font-bold transition cursor-pointer ${
+                          active
+                            ? 'bg-slate-800 text-emerald-400 border border-emerald-500/40'
+                            : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                        }`}
+                      >
+                        {sport.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <span className="text-xs font-mono text-slate-400 tabular-nums">
+                  Hiển thị {filteredClubs.length} / {clubs.length} CLB
+                </span>
+              </div>
+            </div>
+
+            {filteredClubs.length === 0 ? (
+              <div className="rounded-xl border border-slate-800 bg-slate-950 p-8 sm:p-10 text-center space-y-3">
+                <p className="text-sm font-bold text-slate-200">
+                  Chưa có câu lạc bộ nào khớp bộ lọc khu vực hoặc bộ môn này.
+                </p>
+                <div className="pt-2 flex flex-wrap justify-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedRegion('all');
+                      setSelectedSport('all');
+                      setSearchQuery('');
+                    }}
+                    className="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200 transition cursor-pointer"
+                  >
+                    Xem tất cả CLB
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onOpenNewClubModal}
+                    className="px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-xs font-black text-slate-950 transition cursor-pointer"
+                  >
+                    Tạo CLB Khu Vực Mới
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+                {filteredClubs.map((club) => {
+                  const sport = inferClubSport(club);
+                  return (
+                    <div
+                      key={club.id}
+                      className="rounded-xl border border-slate-800 bg-slate-950 hover:border-emerald-500/50 transition p-5 flex flex-col justify-between gap-4"
+                    >
+                      <div className="space-y-3">
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0">
+                            <div className="text-[11px] font-bold uppercase tracking-wider text-orange-400">
+                              {sport.label}
+                            </div>
+                            <h3 className="text-lg font-extrabold text-white truncate mt-0.5">
+                              {club.name}
+                            </h3>
+                            <p className="text-xs font-mono text-emerald-400 truncate mt-0.5">
+                              /{club.slug}
+                            </p>
+                          </div>
+                          <span
+                            title="Trang CLB được bảo vệ bằng mật khẩu riêng"
+                            className="p-2 rounded-lg bg-slate-900 border border-slate-800 text-amber-400 shrink-0"
+                          >
+                            <Lock className="w-4 h-4" />
+                          </span>
+                        </div>
+
+                        {club.description && (
+                          <p className="text-xs text-slate-400 line-clamp-2">
+                            {club.description}
+                          </p>
+                        )}
+
+                        <div className="space-y-1.5 text-xs text-slate-300 pt-2 border-t border-slate-800/80">
+                          {club.location && (
+                            <div className="flex items-center gap-2">
+                              <MapPin className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                              <span className="truncate">{club.location}</span>
+                            </div>
+                          )}
+                          <div className="flex items-center justify-between text-xs pt-0.5">
+                            <span className="text-slate-500">Quỹ thua mặc định:</span>
+                            <span className="font-mono font-bold text-amber-400 tabular-nums">
+                              {club.defaultLossFeePerPlayer.toLocaleString('vi-VN')}đ / người
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setActiveClub(club, true)}
+                        className="w-full py-2.5 px-4 rounded-lg bg-slate-900 hover:bg-emerald-500 text-slate-100 hover:text-slate-950 border border-slate-700 hover:border-emerald-400 text-xs font-extrabold transition flex items-center justify-center gap-2 cursor-pointer"
+                      >
+                        <span>Vào Không Gian CLB</span>
+                        <ChevronRight className="w-4 h-4" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </section>
+
+        <section className="py-14 sm:py-20 bg-slate-950">
+          <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 text-center space-y-6">
+            <p className="text-xs font-bold uppercase tracking-[0.2em] text-emerald-400">
+              Đồng Hành Cùng Cộng Đồng Thể Thao Phong Trào
+            </p>
+            <h2
+              className="font-display font-extrabold uppercase tracking-tight text-white leading-none"
+              style={{ fontSize: 'clamp(2rem, 4.5vw, 3.75rem)' }}
+            >
+              Sẵn Sàng Đưa Câu Lạc Bộ Của Bạn Lên Sân Số?
+            </h2>
+            <p className="text-sm sm:text-base text-slate-400 max-w-2xl mx-auto">
+              Khởi tạo ngôi nhà chung cho câu lạc bộ của bạn ngay hôm nay — lưu giữ từng trận cầu, minh bạch từng đồng quỹ và sẵn sàng kết nối giao lưu cùng các đội bạn.
+            </p>
+            <div className="pt-2">
+              <button
+                type="button"
+                onClick={onOpenNewClubModal}
+                className="inline-flex items-center justify-center gap-2.5 px-7 py-4 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-sm font-black uppercase tracking-wide transition cursor-pointer shadow-xl shadow-emerald-500/25 active:scale-95"
+              >
+                <PlusCircle className="w-5 h-5" />
+                <span>Tạo Nhanh CLB Ngay</span>
+              </button>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <Footer />
+
+      {loginModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-700/80 rounded-2xl w-full max-w-sm p-5 space-y-4 shadow-2xl animate-in zoom-in-95 duration-200">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <h3 className="text-base font-extrabold text-white flex items-center gap-2">
+                <ShieldCheck className="w-5 h-5 text-emerald-400" />
+                <span>Đăng Nhập Admin CLB</span>
+              </h3>
+              <button
+                type="button"
+                onClick={() => setLoginModalOpen(false)}
+                className="p-1 text-slate-400 hover:text-white rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {ownedMatches.length > 1 ? (
+              <div className="space-y-2.5">
+                <p className="text-xs text-slate-300 font-semibold">
+                  Chọn câu lạc bộ thuộc quyền quản lý của bạn:
+                </p>
+                <div className="space-y-2 max-h-64 overflow-y-auto">
+                  {ownedMatches.map(({ club, adminToken }) => (
+                    <button
+                      key={club.id}
+                      type="button"
+                      onClick={() => {
+                        setClubAdminSession(club.id, club.adminUsername || loginUsername.trim(), adminToken);
+                        setLoginModalOpen(false);
+                        setOwnedMatches([]);
+                        setLoginUsername('');
+                        setLoginPassword('');
+                        setActiveClub(club, true);
+                      }}
+                      className="w-full text-left p-3.5 rounded-xl border border-slate-800 bg-slate-950 hover:border-emerald-500/60 transition flex items-center justify-between gap-2 cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-sm font-extrabold text-white truncate">{club.name}</div>
+                        <div className="text-xs font-mono text-emerald-400 truncate">/{club.slug}</div>
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-emerald-400 shrink-0" />
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <>
+                {loginError && (
+                  <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-300 text-xs font-semibold flex items-center gap-2">
+                    <ShieldAlert className="w-4 h-4 shrink-0 text-rose-400" />
+                    <span>{loginError}</span>
+                  </div>
+                )}
+
+                <form onSubmit={handleAdminLogin} className="space-y-3.5">
+                  <div>
+                    <label className="text-xs font-bold text-slate-300 flex items-center gap-1.5 mb-1.5">
+                      <User className="w-3.5 h-3.5 text-slate-400" />
+                      <span>ID Đăng Nhập</span>
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      autoFocus
+                      autoComplete="username"
+                      value={loginUsername}
+                      onChange={(e) => setLoginUsername(e.target.value)}
+                      placeholder="Nhập ID quản trị CLB..."
+                      className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="text-xs font-bold text-slate-300 flex items-center gap-1.5 mb-1.5">
+                      <Lock className="w-3.5 h-3.5 text-slate-400" />
+                      <span>Mật Khẩu</span>
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={showLoginPass ? 'text' : 'password'}
+                        required
+                        autoComplete="current-password"
+                        value={loginPassword}
+                        onChange={(e) => setLoginPassword(e.target.value)}
+                        placeholder="Nhập mật khẩu..."
+                        className="w-full bg-slate-950 border border-slate-700 rounded-xl pl-3.5 pr-10 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowLoginPass(!showLoginPass)}
+                        className="absolute right-2.5 top-2.5 text-slate-400 hover:text-white p-0.5 cursor-pointer"
+                        tabIndex={-1}
+                      >
+                        {showLoginPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setLoginModalOpen(false)}
+                      className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold cursor-pointer"
+                    >
+                      Đóng
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={loginSubmitting}
+                      className="flex-1 px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs sm:text-sm font-black transition cursor-pointer disabled:opacity-50"
+                    >
+                      {loginSubmitting ? 'Đang kiểm tra...' : 'Đăng Nhập'}
+                    </button>
+                  </div>
+                </form>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

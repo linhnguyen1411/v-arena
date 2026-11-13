@@ -1,0 +1,130 @@
+import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
+import { Club } from '../types/index.ts';
+import { api } from '../services/api.ts';
+
+interface ClubContextType {
+  clubs: Club[];
+  activeClub: Club | null;
+  notFoundSlug: string | null;
+  loading: boolean;
+  setActiveClub: (club: Club, updateUrl?: boolean) => void;
+  goHome: () => void;
+  refreshClubs: () => Promise<void>;
+}
+
+const ClubContext = createContext<ClubContextType>({
+  clubs: [],
+  activeClub: null,
+  notFoundSlug: null,
+  loading: true,
+  setActiveClub: () => {},
+  goHome: () => {},
+  refreshClubs: async () => {},
+});
+
+function getSlugFromPath(): string {
+  const path = window.location.pathname.replace(/^\/+|\/+$/g, '');
+  if (!path) return '';
+  return path.split('/')[0].toLowerCase();
+}
+
+export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [clubs, setClubs] = useState<Club[]>([]);
+  const [activeClub, setActiveClubState] = useState<Club | null>(null);
+  const [notFoundSlug, setNotFoundSlug] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  const setActiveClub = useCallback((club: Club, updateUrl = true) => {
+    setNotFoundSlug(null);
+    setActiveClubState(club);
+    if (updateUrl && club.slug) {
+      const targetPath = `/${club.slug}`;
+      if (window.location.pathname !== targetPath) {
+        window.history.pushState(null, '', targetPath);
+      }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }, []);
+
+  const goHome = useCallback(() => {
+    setNotFoundSlug(null);
+    setActiveClubState(null);
+    if (window.location.pathname !== '/') {
+      window.history.pushState(null, '', '/');
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
+  const refreshClubs = useCallback(async () => {
+    try {
+      setLoading(true);
+      const data = await api.getClubs();
+      setClubs(data);
+
+      const urlSlug = getSlugFromPath();
+      if (!urlSlug) {
+        setNotFoundSlug(null);
+        setActiveClubState(null);
+        return;
+      }
+
+      const slugMatch = data.find(c => c.slug.toLowerCase() === urlSlug);
+      if (slugMatch) {
+        setNotFoundSlug(null);
+        setActiveClubState(slugMatch);
+      } else {
+        setActiveClubState(null);
+        setNotFoundSlug(urlSlug);
+      }
+    } catch (err) {
+      console.error('Failed to load clubs:', err);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshClubs();
+  }, [refreshClubs]);
+
+  useEffect(() => {
+    const handlePopState = () => {
+      const urlSlug = getSlugFromPath();
+      if (!urlSlug) {
+        setNotFoundSlug(null);
+        setActiveClubState(null);
+        return;
+      }
+      if (clubs.length > 0) {
+        const matched = clubs.find(c => c.slug.toLowerCase() === urlSlug);
+        if (matched) {
+          setNotFoundSlug(null);
+          setActiveClubState(matched);
+        } else {
+          setActiveClubState(null);
+          setNotFoundSlug(urlSlug);
+        }
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [clubs]);
+
+  return (
+    <ClubContext.Provider
+      value={{
+        clubs,
+        activeClub,
+        notFoundSlug,
+        loading,
+        setActiveClub,
+        goHome,
+        refreshClubs,
+      }}
+    >
+      {children}
+    </ClubContext.Provider>
+  );
+};
+
+export const useClub = () => useContext(ClubContext);
