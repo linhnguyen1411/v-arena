@@ -5,11 +5,13 @@ import { FundReport } from '../types/index.ts';
 import { api } from '../services/api.ts';
 import { 
   CircleDollarSign, TrendingUp, TrendingDown, Wallet, Calendar, 
-  Plus, Trash2, Award, ShieldAlert, Coins, Filter
+  Plus, Trash2, Award, ShieldAlert, Coins, Filter, ChevronLeft, ChevronRight
 } from 'lucide-react';
 
 type PeriodMode = 'all' | 'weekly' | 'monthly' | 'quarterly' | 'yearly';
 type CategoryFilter = 'all' | 'income' | 'expense';
+
+const TX_PAGE_SIZE = 20;
 
 function getVietnamTodayString(): string {
   return new Intl.DateTimeFormat('en-CA', {
@@ -92,7 +94,7 @@ function formatVietnamDateTime(dateStr: string, createdAtStr?: string): { dateLa
 
 export const FundReportView: React.FC = () => {
   const { activeClub } = useClub();
-  const { isAdminOfClub, getAuthTokenForClub, user } = useAuth();
+  const { isAdminOfClub, getAuthTokenForClub } = useAuth();
   const isClubAdmin = activeClub ? isAdminOfClub(activeClub.id) : false;
 
   const [report, setReport] = useState<FundReport | null>(null);
@@ -102,6 +104,7 @@ export const FundReportView: React.FC = () => {
   const [periodMode, setPeriodMode] = useState<PeriodMode>('all');
   const [selectedPeriodKey, setSelectedPeriodKey] = useState<string>('all');
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('all');
+  const [txPage, setTxPage] = useState(1);
   const [showAddTxModal, setShowAddTxModal] = useState(false);
 
   // New Transaction Form State
@@ -137,6 +140,10 @@ export const FundReportView: React.FC = () => {
   const handleAddTransaction = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeClub) return;
+    if (!isClubAdmin) {
+      alert('Chỉ Admin CLB mới có quyền thêm bút toán quỹ. Vui lòng đăng nhập Admin!');
+      return;
+    }
 
     try {
       await api.createTransaction(activeClub.id, {
@@ -145,7 +152,7 @@ export const FundReportView: React.FC = () => {
         amount: txAmount,
         description: txDesc,
         date: txDate,
-        recordedBy: user?.displayName || user?.email || 'Admin CLB',
+        recordedBy: activeClub.adminUsername || 'Admin CLB',
       }, getAuthTokenForClub(activeClub.id));
 
       setShowAddTxModal(false);
@@ -178,7 +185,60 @@ export const FundReportView: React.FC = () => {
     return report.yearlyStats || {};
   }, [report, periodMode]);
 
-  const periodOptions = useMemo(() => Object.keys(periodStatsMap), [periodStatsMap]);
+  // Mỗi kỳ là một dòng, sinh đủ và đúng thứ tự từ kỳ sớm nhất đến kỳ muộn nhất.
+  // Kỳ không phát sinh thu/chi vẫn hiển thị với giá trị 0.
+  const periodRows = useMemo(() => {
+    if (!report || periodMode === 'all') return [];
+
+    const dated = report.transactions
+      .map((tx) => tx.date)
+      .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+      .sort();
+    if (dated.length === 0) return [];
+
+    const countMap = new Map<string, number>();
+    for (const dateStr of dated) {
+      const key = getPeriodKeys(dateStr)[periodMode];
+      countMap.set(key, (countMap.get(key) ?? 0) + 1);
+    }
+
+    const rows: { key: string; income: number; expense: number; count: number }[] = [];
+    const seen = new Set<string>();
+    const cursor = new Date(`${dated[0]}T12:00:00Z`);
+    const end = new Date(`${dated[dated.length - 1]}T12:00:00Z`);
+
+    while (cursor <= end) {
+      const key = getPeriodKeys(cursor.toISOString().slice(0, 10))[periodMode];
+      if (!seen.has(key)) {
+        seen.add(key);
+        const stat = periodStatsMap[key];
+        rows.push({
+          key,
+          income: stat?.income ?? 0,
+          expense: stat?.expense ?? 0,
+          count: countMap.get(key) ?? 0,
+        });
+      }
+      cursor.setUTCDate(cursor.getUTCDate() + 1);
+    }
+
+    return rows;
+  }, [report, periodMode, periodStatsMap]);
+
+  const orderedPeriodOptions = useMemo(() => periodRows.map((row) => row.key), [periodRows]);
+
+  const periodTotals = useMemo(
+    () =>
+      periodRows.reduce(
+        (acc, row) => ({
+          count: acc.count + row.count,
+          income: acc.income + row.income,
+          expense: acc.expense + row.expense,
+        }),
+        { count: 0, income: 0, expense: 0 }
+      ),
+    [periodRows]
+  );
 
   const filteredTransactions = useMemo(() => {
     if (!report) return [];
@@ -210,6 +270,29 @@ export const FundReportView: React.FC = () => {
     };
   }, [filteredTransactions]);
 
+  const totalPages = Math.max(1, Math.ceil(filteredTransactions.length / TX_PAGE_SIZE));
+  const pageStart = (txPage - 1) * TX_PAGE_SIZE;
+  const pagedTransactions = useMemo(
+    () => filteredTransactions.slice(pageStart, pageStart + TX_PAGE_SIZE),
+    [filteredTransactions, pageStart]
+  );
+
+  const pageNumbers = useMemo(() => {
+    if (totalPages <= 7) {
+      return Array.from({ length: totalPages }, (_, i) => i + 1);
+    }
+    const pages = new Set([1, totalPages, txPage - 1, txPage, txPage + 1]);
+    return [...pages].filter((p) => p >= 1 && p <= totalPages).sort((a, b) => a - b);
+  }, [totalPages, txPage]);
+
+  useEffect(() => {
+    setTxPage(1);
+  }, [periodMode, selectedPeriodKey, categoryFilter]);
+
+  useEffect(() => {
+    if (txPage > totalPages) setTxPage(totalPages);
+  }, [txPage, totalPages]);
+
   if (loading) {
     return <div className="p-12 text-center text-slate-400">Đang tải báo cáo tài chính sổ quỹ...</div>;
   }
@@ -219,6 +302,12 @@ export const FundReportView: React.FC = () => {
   }
 
   const { summary, topFundContributors } = report;
+
+  const periodLabel =
+    periodMode === 'weekly' ? 'tuần'
+      : periodMode === 'monthly' ? 'tháng'
+        : periodMode === 'quarterly' ? 'quý'
+          : 'năm';
 
   return (
     <div className="space-y-6">
@@ -232,7 +321,9 @@ export const FundReportView: React.FC = () => {
             </h1>
           </div>
           <p className="text-xs text-slate-400">
-            Ghi nhận toàn bộ các khoản thu và chi của quỹ hội, hỗ trợ lọc báo cáo theo tuần, tháng, quý, năm
+            {isClubAdmin
+              ? 'Ghi nhận toàn bộ các khoản thu và chi của quỹ hội, hỗ trợ lọc báo cáo theo tuần, tháng, quý, năm'
+              : 'Theo dõi các khoản thu và chi của quỹ hội, lọc báo cáo theo tuần, tháng, quý, năm. Chỉ Admin CLB mới có quyền ghi sổ quỹ.'}
           </p>
         </div>
 
@@ -314,10 +405,15 @@ export const FundReportView: React.FC = () => {
           <div>
             <h3 className="text-base sm:text-lg font-extrabold text-white flex items-center gap-2">
               <Calendar className="w-5 h-5 text-emerald-400 shrink-0" />
-              Bảng Ghi Thu Chi Quỹ Hội ({filteredTransactions.length} khoản)
+              Bảng Ghi Thu Chi Quỹ Hội{' '}
+              {periodMode === 'all'
+                ? `(${filteredTransactions.length} khoản)`
+                : `(Tổng hợp theo ${periodLabel} — ${periodRows.length} kỳ)`}
             </h3>
             <p className="text-xs text-slate-400 mt-0.5">
-              Toàn bộ số tiền thu và chi của quỹ hội — lọc nhanh theo tuần, tháng, quý hoặc năm
+              {periodMode === 'all'
+                ? 'Toàn bộ số tiền thu và chi của quỹ hội — lọc nhanh theo tuần, tháng, quý hoặc năm'
+                : `Mỗi dòng là một ${periodLabel} theo thứ tự thời gian — kỳ không phát sinh thu chi hiển thị 0`}
             </p>
           </div>
 
@@ -365,7 +461,7 @@ export const FundReportView: React.FC = () => {
                 <option value="all">
                   Tất cả các {periodMode === 'weekly' ? 'tuần' : periodMode === 'monthly' ? 'tháng' : periodMode === 'quarterly' ? 'quý' : 'năm'}
                 </option>
-                {periodOptions.map((key) => (
+                {orderedPeriodOptions.map((key) => (
                   <option key={key} value={key}>
                     {key}
                   </option>
@@ -410,7 +506,7 @@ export const FundReportView: React.FC = () => {
               Thu: +{filteredTotals.income.toLocaleString('vi-VN')}đ
             </span>
             <span className="text-rose-400 font-bold">
-              Chi: -{filteredTotals.expense.toLocaleString('vi-VN')}đ
+              Chi: {filteredTotals.expense === 0 ? '0đ' : `-${filteredTotals.expense.toLocaleString('vi-VN')}đ`}
             </span>
             <span className={`font-black ${filteredTotals.diff >= 0 ? 'text-amber-400' : 'text-rose-400'}`}>
               Cân đối: {filteredTotals.diff >= 0 ? '+' : ''}{filteredTotals.diff.toLocaleString('vi-VN')}đ
@@ -418,46 +514,205 @@ export const FundReportView: React.FC = () => {
           </div>
         </div>
 
-        {/* Period Quick Chips when filtering by Tuần / Tháng / Quý / Năm */}
-        {periodMode !== 'all' && periodOptions.length > 0 && (
-          <div className="flex flex-wrap gap-2">
-            {periodOptions.map((period) => {
-              const pData = periodStatsMap[period];
-              const pDiff = pData.income - pData.expense;
-              const isSelected = selectedPeriodKey === period;
-              return (
-                <button
-                  key={period}
-                  type="button"
-                  onClick={() => setSelectedPeriodKey(isSelected ? 'all' : period)}
-                  className={`text-left px-3 py-2 rounded-xl border text-[11px] transition cursor-pointer ${
-                    isSelected
-                      ? 'bg-emerald-500/15 border-emerald-500 text-white'
-                      : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
-                  }`}
-                >
-                  <div className="font-bold text-slate-100">{period}</div>
-                  <div className="font-mono flex items-center gap-2 mt-0.5">
-                    <span className="text-emerald-400">+{pData.income.toLocaleString('vi-VN')}</span>
-                    <span className="text-rose-400">-{pData.expense.toLocaleString('vi-VN')}</span>
-                    <span className={`font-bold ${pDiff >= 0 ? 'text-amber-400' : 'text-rose-400'}`}>
-                      ({pDiff >= 0 ? '+' : ''}{pDiff.toLocaleString('vi-VN')}đ)
-                    </span>
+        {/* Bảng tổng hợp: mỗi kỳ một dòng, đúng thứ tự thời gian, kỳ trống = 0 */}
+        {periodMode !== 'all' && (
+          <div className="space-y-3">
+            {/* Mobile: mỗi kỳ một card gọn, không tràn ngang */}
+            <div className="sm:hidden space-y-2">
+              {periodRows.length === 0 ? (
+                <div className="py-8 text-center text-xs text-slate-500 bg-slate-950 rounded-xl border border-slate-800">
+                  Chưa có dữ liệu thu chi
+                </div>
+              ) : (
+                <>
+                  {periodRows.map((row) => {
+                    const diff = row.income - row.expense;
+                    const isSelected = selectedPeriodKey === row.key;
+                    return (
+                      <button
+                        key={row.key}
+                        type="button"
+                        onClick={() => setSelectedPeriodKey(isSelected ? 'all' : row.key)}
+                        className={`w-full text-left px-3 py-2.5 rounded-xl border transition cursor-pointer ${
+                          isSelected
+                            ? 'bg-emerald-500/10 border-emerald-500/50'
+                            : 'bg-slate-950 border-slate-800 hover:border-slate-700'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 text-xs font-bold text-slate-100">
+                              <span
+                                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                  isSelected ? 'bg-emerald-400' : 'bg-slate-700'
+                                }`}
+                              />
+                              <span className="truncate">{row.key}</span>
+                            </div>
+                            <div className="text-[10px] text-slate-500 mt-0.5">
+                              {row.count} khoản
+                            </div>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <div className="font-mono text-[11px] text-emerald-400">
+                              +{row.income.toLocaleString('vi-VN')}đ
+                            </div>
+                            <div className="font-mono text-[11px] text-rose-400">
+                              {row.expense === 0 ? '0đ' : `-${row.expense.toLocaleString('vi-VN')}đ`}
+                            </div>
+                            <div
+                              className={`font-mono text-xs font-bold ${
+                                diff >= 0 ? 'text-amber-400' : 'text-rose-400'
+                              }`}
+                            >
+                              {diff >= 0 ? '+' : ''}
+                              {diff.toLocaleString('vi-VN')}đ
+                            </div>
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+
+                  <div className="rounded-xl border border-slate-700 bg-slate-950/70 px-3 py-2.5 space-y-1.5">
+                    <div className="text-[10px] font-bold uppercase text-slate-300">
+                      Tổng {periodRows.length} kỳ · {periodTotals.count} khoản
+                    </div>
+                    <div className="grid grid-cols-3 gap-2 text-[11px] font-mono text-center">
+                      <div>
+                        <div className="text-[9px] text-slate-500 uppercase font-sans font-bold">Thu</div>
+                        <div className="text-emerald-400">+{periodTotals.income.toLocaleString('vi-VN')}đ</div>
+                      </div>
+                      <div>
+                        <div className="text-[9px] text-slate-500 uppercase font-sans font-bold">Chi</div>
+                        <div className="text-rose-400">{periodTotals.expense === 0 ? '0đ' : `-${periodTotals.expense.toLocaleString('vi-VN')}đ`}</div>
+                      </div>
+                      <div>
+                        <div className="text-[9px] text-slate-500 uppercase font-sans font-bold">Cân đối</div>
+                        <div
+                          className={`font-bold ${
+                            periodTotals.income - periodTotals.expense >= 0
+                              ? 'text-amber-400'
+                              : 'text-rose-400'
+                          }`}
+                        >
+                          {periodTotals.income - periodTotals.expense >= 0 ? '+' : ''}
+                          {(periodTotals.income - periodTotals.expense).toLocaleString('vi-VN')}đ
+                        </div>
+                      </div>
+                    </div>
                   </div>
-                </button>
-              );
-            })}
+                </>
+              )}
+            </div>
+
+            {/* Desktop: bảng đầy đủ */}
+            <div className="hidden sm:block overflow-x-auto rounded-xl border border-slate-800">
+              <table className="w-full min-w-[560px] text-left text-xs">
+              <thead className="bg-slate-950 text-slate-400 font-bold uppercase text-[10px] border-b border-slate-800">
+                <tr>
+                  <th className="py-2.5 px-3">Kỳ {periodLabel}</th>
+                  <th className="py-2.5 px-3 text-center">Số khoản</th>
+                  <th className="py-2.5 px-3 text-right">Tổng thu</th>
+                  <th className="py-2.5 px-3 text-right">Tổng chi</th>
+                  <th className="py-2.5 px-3 text-right">Cân đối</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/80">
+                {periodRows.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="py-8 text-center text-slate-500">
+                      Chưa có dữ liệu thu chi
+                    </td>
+                  </tr>
+                ) : (
+                  periodRows.map((row) => {
+                    const diff = row.income - row.expense;
+                    const isSelected = selectedPeriodKey === row.key;
+                    return (
+                      <tr
+                        key={row.key}
+                        onClick={() => setSelectedPeriodKey(isSelected ? 'all' : row.key)}
+                        className={`cursor-pointer transition ${
+                          isSelected ? 'bg-emerald-500/10' : 'hover:bg-slate-800/40'
+                        }`}
+                      >
+                        <td className="py-2.5 px-3 font-bold text-slate-100 whitespace-nowrap">
+                          <span className="flex items-center gap-1.5">
+                            <span
+                              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                isSelected ? 'bg-emerald-400' : 'bg-slate-700'
+                              }`}
+                            />
+                            {row.key}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-3 text-center font-mono text-slate-400">
+                          {row.count}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono text-emerald-400 whitespace-nowrap">
+                          +{row.income.toLocaleString('vi-VN')}đ
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono text-rose-400 whitespace-nowrap">
+                          {row.expense === 0 ? '0đ' : `-${row.expense.toLocaleString('vi-VN')}đ`}
+                        </td>
+                        <td
+                          className={`py-2.5 px-3 text-right font-mono font-bold whitespace-nowrap ${
+                            diff >= 0 ? 'text-amber-400' : 'text-rose-400'
+                          }`}
+                        >
+                          {diff >= 0 ? '+' : ''}
+                          {diff.toLocaleString('vi-VN')}đ
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+              {periodRows.length > 0 && (
+                <tfoot className="border-t border-slate-700 bg-slate-950/70">
+                  <tr className="font-bold">
+                    <td className="py-2.5 px-3 text-slate-200 uppercase text-[10px]">
+                      Tổng {periodRows.length} kỳ
+                    </td>
+                    <td className="py-2.5 px-3 text-center font-mono text-slate-300">
+                      {periodTotals.count}
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono text-emerald-400 whitespace-nowrap">
+                      +{periodTotals.income.toLocaleString('vi-VN')}đ
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono text-rose-400 whitespace-nowrap">
+                      {periodTotals.expense === 0 ? '0đ' : `-${periodTotals.expense.toLocaleString('vi-VN')}đ`}
+                    </td>
+                    <td
+                      className={`py-2.5 px-3 text-right font-mono whitespace-nowrap ${
+                        periodTotals.income - periodTotals.expense >= 0
+                          ? 'text-amber-400'
+                          : 'text-rose-400'
+                      }`}
+                    >
+                      {periodTotals.income - periodTotals.expense >= 0 ? '+' : ''}
+                      {(periodTotals.income - periodTotals.expense).toLocaleString('vi-VN')}đ
+                    </td>
+                  </tr>
+                </tfoot>
+              )}
+            </table>
+            </div>
           </div>
         )}
 
-        {/* Mobile Cards (<md) - Không bao giờ tràn ngang */}
-        <div className="md:hidden space-y-2.5">
-          {filteredTransactions.length === 0 ? (
-            <div className="py-8 text-center text-xs text-slate-500 bg-slate-950 rounded-xl border border-slate-800">
-              Không có khoản thu chi nào trong kỳ đã chọn
-            </div>
-          ) : (
-            filteredTransactions.map((tx) => {
+        {/* Chỉ hiển thị danh sách từng bút toán ở chế độ "Tất cả" */}
+        {periodMode === 'all' && (
+          <>
+            {/* Mobile Cards (<md) - Không bao giờ tràn ngang */}
+            <div className="md:hidden space-y-2.5">
+              {filteredTransactions.length === 0 ? (
+                <div className="py-8 text-center text-xs text-slate-500 bg-slate-950 rounded-xl border border-slate-800">
+                  Không có khoản thu chi nào trong kỳ đã chọn
+                </div>
+              ) : (
+                pagedTransactions.map((tx) => {
               const isIncome = tx.category === 'income';
               const { dateLabel, timeLabel } = formatVietnamDateTime(tx.date, tx.createdAt);
               return (
@@ -533,7 +788,7 @@ export const FundReportView: React.FC = () => {
                   </td>
                 </tr>
               ) : (
-                filteredTransactions.map((tx) => {
+                pagedTransactions.map((tx) => {
                   const isIncome = tx.category === 'income';
                   const { dateLabel, timeLabel } = formatVietnamDateTime(tx.date, tx.createdAt);
                   return (
@@ -581,6 +836,57 @@ export const FundReportView: React.FC = () => {
             </tbody>
           </table>
         </div>
+
+            {filteredTransactions.length > 0 && (
+              <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-1">
+                <div className="text-[11px] text-slate-400 font-mono">
+                  Hiển thị {pageStart + 1}–{Math.min(pageStart + TX_PAGE_SIZE, filteredTransactions.length)} / {filteredTransactions.length} khoản
+                </div>
+
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setTxPage((p) => Math.max(1, p - 1))}
+                    disabled={txPage <= 1}
+                    className="flex items-center gap-0.5 px-2.5 py-1.5 rounded-lg border border-slate-700 text-[11px] font-bold text-slate-300 hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                    Trước
+                  </button>
+
+                  {pageNumbers.map((pageNum, idx) => (
+                    <React.Fragment key={pageNum}>
+                      {idx > 0 && pageNum - pageNumbers[idx - 1] > 1 && (
+                        <span className="px-1 text-slate-500 text-xs">…</span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setTxPage(pageNum)}
+                        className={`min-w-[28px] px-2 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                          pageNum === txPage
+                            ? 'bg-emerald-500 text-slate-950'
+                            : 'text-slate-400 hover:text-white hover:bg-slate-800'
+                        }`}
+                      >
+                        {pageNum}
+                      </button>
+                    </React.Fragment>
+                  ))}
+
+                  <button
+                    type="button"
+                    onClick={() => setTxPage((p) => Math.min(totalPages, p + 1))}
+                    disabled={txPage >= totalPages}
+                    className="flex items-center gap-0.5 px-2.5 py-1.5 rounded-lg border border-slate-700 text-[11px] font-bold text-slate-300 hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer"
+                  >
+                    Sau
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
+          </>
+        )}
       </div>
 
       {/* Bottom: Top "Nhà Tài Trợ Bất Đắc Dĩ" (Top Loser Contributors) */}

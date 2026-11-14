@@ -19,6 +19,7 @@ export interface Member {
   name: string;
   nickname: string | null;
   phone: string | null;
+  dateOfBirth: string | null;
   avatarUrl: string | null;
   skillLevel: 'beginner' | 'intermediate' | 'advanced' | 'pro';
   dominantHand: 'left' | 'right';
@@ -75,6 +76,7 @@ export interface Tournament {
   clubId: number;
   name: string;
   description: string | null;
+  sport: string | null;
   format: 'round_robin' | 'group_stage_knockout' | 'knockout';
   matchType: 'singles' | 'doubles';
   status: 'draft' | 'ongoing' | 'completed';

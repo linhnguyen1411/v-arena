@@ -276,6 +276,20 @@ export const api = {
     return res.json();
   },
 
+  autoScheduleTournament: async (
+    tournamentId: number,
+    token?: string
+  ): Promise<{ created: number; message: string }> => {
+    const res = await fetch(`${API_BASE}/tournaments/${tournamentId}/auto-schedule`, {
+      method: 'POST',
+      headers: {
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+    });
+    if (!res.ok) await parseError(res, 'Không thể xếp trận tự động');
+    return res.json();
+  },
+
   updateTournamentMatchScore: async (tournamentId: number, matchId: number, scoreData: any, token?: string): Promise<TournamentMatch> => {
     const res = await fetch(`${API_BASE}/tournaments/${tournamentId}/matches/${matchId}`, {
       method: 'PUT',

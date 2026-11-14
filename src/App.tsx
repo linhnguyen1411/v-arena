@@ -10,6 +10,7 @@ import { FundReportView } from './components/FundReportView.tsx';
 import { LeaderboardView } from './components/LeaderboardView.tsx';
 import { MembersView } from './components/MembersView.tsx';
 import { AdminCMSView } from './components/AdminCMSView.tsx';
+import { BirthdayBanner } from './components/BirthdayBanner.tsx';
 import { NewClubModal } from './components/NewClubModal.tsx';
 import { ClubAdminLoginModal } from './components/ClubAdminLoginModal.tsx';
 import { ClubViewGateModal } from './components/ClubViewGateModal.tsx';
@@ -19,14 +20,15 @@ import { Home, Lock, PlusCircle } from 'lucide-react';
 
 function AppContent() {
   const { activeClub, notFoundSlug, loading, goHome } = useClub();
-  const { hasViewAccessToClub, setClubViewSession } = useAuth();
-  const [currentTab, setCurrentTab] = useState<string>('quick-match');
+  const { hasViewAccessToClub, setClubViewSession, isAdminOfClub } = useAuth();
+  const [currentTab, setCurrentTab] = useState<string>('leaderboard');
   const [isNewClubModalOpen, setIsNewClubModalOpen] = useState(false);
   const [isAdminLoginModalOpen, setIsAdminLoginModalOpen] = useState(false);
   const [dismissedGateClubId, setDismissedGateClubId] = useState<number | null>(null);
   const [qrJoinError, setQrJoinError] = useState<string | null>(null);
 
   const isClubUnlocked = !activeClub || hasViewAccessToClub(activeClub.id);
+  const isClubAdmin = activeClub ? isAdminOfClub(activeClub.id) : false;
   const showViewGateModal = Boolean(
     !loading &&
     activeClub &&
@@ -43,6 +45,12 @@ function AppContent() {
     }
     setQrJoinError(null);
   }, [activeClub?.id]);
+
+  useEffect(() => {
+    if (currentTab === 'admin' && !isClubAdmin) {
+      setCurrentTab('leaderboard');
+    }
+  }, [currentTab, isClubAdmin]);
 
   // Auto-unlock when a member scans a 1-tap QR code (?key=...) at the court
   useEffect(() => {
@@ -136,12 +144,13 @@ function AppContent() {
             />
 
             <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-8 pb-24 md:pb-8">
+              <BirthdayBanner />
               {currentTab === 'quick-match' && <QuickMatchEntry />}
               {currentTab === 'tournaments' && <TournamentsView />}
               {currentTab === 'funds' && <FundReportView />}
               {currentTab === 'leaderboard' && <LeaderboardView />}
               {currentTab === 'members' && <MembersView />}
-              {currentTab === 'admin' && (
+              {currentTab === 'admin' && isClubAdmin && (
                 <AdminCMSView
                   onOpenNewClubModal={() => setIsNewClubModalOpen(true)}
                   onOpenAdminLoginModal={() => setIsAdminLoginModalOpen(true)}

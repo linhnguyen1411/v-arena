@@ -7,7 +7,7 @@ import { api } from '../services/api.ts';
 import { KnockoutBracket, KnockoutMatchDraft } from './KnockoutBracket.tsx';
 import { 
   Trophy, Medal, Plus, Calendar, Award, Sparkles, 
-  Users, CheckCircle2, ChevronRight, Edit3, Flame, X
+  Users, CheckCircle2, ChevronRight, Edit3, Flame, X, Eye
 } from 'lucide-react';
 
 export const TournamentsView: React.FC = () => {
@@ -26,10 +26,12 @@ export const TournamentsView: React.FC = () => {
 
   const [members, setMembers] = useState<Member[]>([]);
   const [loading, setLoading] = useState(false);
+  const [wizardStep, setWizardStep] = useState<1 | 2 | 3>(1);
   const [showCreateModal, setShowCreateModal] = useState(false);
-  const [showAddTeamModal, setShowAddTeamModal] = useState(false);
   const [showAddMatchModal, setShowAddMatchModal] = useState(false);
   const [showPodiumModal, setShowPodiumModal] = useState(false);
+  const [scheduling, setScheduling] = useState(false);
+  const [scheduleMessage, setScheduleMessage] = useState<string | null>(null);
 
   // Add Bracket / Tournament Match Form State
   const [newMatchStage, setNewMatchStage] = useState<KnockoutMatchDraft['stage']>('semi_final');
@@ -44,9 +46,15 @@ export const TournamentsView: React.FC = () => {
   // New Tournament Form State
   const [newTourneyName, setNewTourneyName] = useState('');
   const [newTourneyDesc, setNewTourneyDesc] = useState('');
+  const [newTourneySport, setNewTourneySport] = useState('Cầu lông');
   const [newTourneyFormat, setNewTourneyFormat] = useState<'group_stage_knockout' | 'round_robin' | 'knockout'>('group_stage_knockout');
   const [newTourneyMatchType, setNewTourneyMatchType] = useState<'doubles' | 'singles'>('doubles');
   const [newTourneyPrize, setNewTourneyPrize] = useState('3.000.000 VNĐ + Cúp Vô Địch');
+  const [newTourneyRules, setNewTourneyRules] = useState('Thi đấu 1 trận quyết định (21 điểm).');
+  const [newTourneyStartDate, setNewTourneyStartDate] = useState(() =>
+    new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date())
+  );
+  const [newTourneyEndDate, setNewTourneyEndDate] = useState('');
   const [groupCount, setGroupCount] = useState<number>(2);
 
   // New Team Form State
@@ -84,6 +92,10 @@ export const TournamentsView: React.FC = () => {
       } else {
         setSelectedTourneyId(null);
         setActiveTourneyDetail(null);
+        if (isClubAdmin) {
+          setShowCreateModal(true);
+          setWizardStep(1);
+        }
       }
     } catch (err) {
       console.error('Failed to load tournaments:', err);
@@ -107,23 +119,33 @@ export const TournamentsView: React.FC = () => {
   const handleCreateTournament = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeClub) return;
+    if (!isClubAdmin) {
+      alert('Chỉ Admin CLB mới có quyền tạo giải đấu. Vui lòng đăng nhập Admin!');
+      return;
+    }
 
     try {
       const created = await api.createTournament(activeClub.id, {
         name: newTourneyName,
         description: newTourneyDesc,
+        sport: newTourneySport,
         format: newTourneyFormat,
         matchType: newTourneyMatchType,
         prizePool: newTourneyPrize,
+        rulesNote: newTourneyRules,
+        startDate: newTourneyStartDate,
+        endDate: newTourneyEndDate,
         groupCount,
       }, getAuthTokenForClub(activeClub.id));
 
       setShowCreateModal(false);
       setNewTourneyName('');
       setNewTourneyDesc('');
+      setScheduleMessage(null);
       await loadTournaments(activeClub.id);
       setSelectedTourneyId(created.id);
       await loadDetail(created.id);
+      setWizardStep(2);
     } catch (err: any) {
       console.error('Failed to create tournament:', err);
       alert(err.message || 'Không thể tạo giải đấu');
@@ -133,6 +155,10 @@ export const TournamentsView: React.FC = () => {
   const handleAddTeam = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedTourneyId || !activeClub) return;
+    if (!isClubAdmin) {
+      alert('Chỉ Admin CLB mới có quyền thêm đội vào giải. Vui lòng đăng nhập Admin!');
+      return;
+    }
 
     try {
       await api.addTournamentTeam(selectedTourneyId, {
@@ -142,11 +168,11 @@ export const TournamentsView: React.FC = () => {
         player2Id: player2Id ? Number(player2Id) : null,
       }, getAuthTokenForClub(activeClub.id));
 
-      setShowAddTeamModal(false);
       setTeamName('');
       setTeamGroupId('');
       setPlayer1Id('');
       setPlayer2Id('');
+      setScheduleMessage(null);
       await loadDetail(selectedTourneyId);
     } catch (err: any) {
       console.error('Failed to add team:', err);
@@ -157,6 +183,10 @@ export const TournamentsView: React.FC = () => {
   const handleUpdateMatchScore = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedTourneyId || !recordingMatch || !activeClub) return;
+    if (!isClubAdmin) {
+      alert('Chỉ Admin CLB mới có quyền nhập tỉ số giải đấu. Vui lòng đăng nhập Admin!');
+      return;
+    }
 
     const s1 = Number(scoreTeam1) || 0;
     const s2 = Number(scoreTeam2) || 0;
@@ -186,6 +216,10 @@ export const TournamentsView: React.FC = () => {
   const handleSavePodium = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedTourneyId || !activeClub) return;
+    if (!isClubAdmin) {
+      alert('Chỉ Admin CLB mới có quyền cập nhật bục vinh danh. Vui lòng đăng nhập Admin!');
+      return;
+    }
 
     try {
       await api.updateTournamentPodium(selectedTourneyId, {
@@ -242,6 +276,10 @@ export const TournamentsView: React.FC = () => {
     e.preventDefault();
     if (!selectedTourneyId || !activeClub) return;
     setMatchFormError(null);
+    if (!isClubAdmin) {
+      setMatchFormError('Chỉ Admin CLB mới có quyền xếp cặp trận. Vui lòng đăng nhập Admin!');
+      return;
+    }
 
     if (!newMatchTeam1Id || !newMatchTeam2Id) {
       setMatchFormError('Vui lòng chọn cả Đội 1 và Đội 2');
@@ -273,6 +311,223 @@ export const TournamentsView: React.FC = () => {
     }
   };
 
+  const handleAutoSchedule = async () => {
+    if (!selectedTourneyId || !activeClub) return;
+    if (!isClubAdmin) {
+      alert('Chỉ Admin CLB mới có quyền xếp lịch thi đấu. Vui lòng đăng nhập Admin!');
+      return;
+    }
+    if (activeTourneyDetail && activeTourneyDetail.teams.length < 2) {
+      setScheduleMessage('Cần ít nhất 2 đội ở bước 2 trước khi xếp trận.');
+      return;
+    }
+
+    try {
+      setScheduling(true);
+      setScheduleMessage(null);
+      const result = await api.autoScheduleTournament(
+        selectedTourneyId,
+        getAuthTokenForClub(activeClub.id)
+      );
+      await loadDetail(selectedTourneyId);
+      setScheduleMessage(result.message);
+    } catch (err: any) {
+      setScheduleMessage(err.message || 'Không thể xếp trận tự động');
+    } finally {
+      setScheduling(false);
+    }
+  };
+
+  const openManualMatch = () => {
+    const hasGroupStage = activeTourneyDetail
+      ? activeTourneyDetail.tournament.format !== 'knockout'
+      : true;
+    openCreateBracketMatchModal({
+      stage: hasGroupStage ? 'group' : 'semi_final',
+      roundName: hasGroupStage ? 'Vòng Bảng' : 'Bán Kết 1',
+      orderIndex: (activeTourneyDetail?.matches.length || 0) + 1,
+    });
+  };
+
+  const formatLabel =
+    activeTourneyDetail?.tournament.format === 'round_robin'
+      ? 'Vòng tròn tính điểm'
+      : activeTourneyDetail?.tournament.format === 'knockout'
+        ? 'Loại trực tiếp (Knockout)'
+        : 'Chia bảng + Loại trực tiếp';
+
+  const wizardSteps = [
+    {
+      step: 1 as const,
+      title: 'Thông Tin Giải',
+      detail: activeTourneyDetail ? 'Đã tạo giải' : 'Chưa tạo giải',
+      done: Boolean(activeTourneyDetail),
+    },
+    {
+      step: 2 as const,
+      title: 'Đội & Bảng Đấu',
+      detail: activeTourneyDetail
+        ? `${activeTourneyDetail.teams.length} đội · ${activeTourneyDetail.groups.length} bảng`
+        : 'Chưa có đội',
+      done: Boolean(activeTourneyDetail && activeTourneyDetail.teams.length > 0),
+    },
+    {
+      step: 3 as const,
+      title: 'Xếp Lịch Thi Đấu',
+      detail: activeTourneyDetail
+        ? `${activeTourneyDetail.matches.length} trận`
+        : 'Chưa xếp trận',
+      done: Boolean(activeTourneyDetail && activeTourneyDetail.matches.length > 0),
+    },
+  ];
+
+  const createTournamentForm = (
+    <form
+      onSubmit={handleCreateTournament}
+      className="bg-slate-900/90 rounded-2xl border border-slate-800 p-5 sm:p-6 space-y-4"
+    >
+      <div>
+        <label className="text-xs font-bold text-slate-400 block mb-1">Tên Giải Đấu *</label>
+        <input
+          type="text"
+          required
+          value={newTourneyName}
+          onChange={(e) => setNewTourneyName(e.target.value)}
+          placeholder="VD: Giải Cầu Lông Mở Rộng Tân Xuân 2026"
+          className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
+        />
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div>
+          <label className="text-xs font-bold text-slate-400 block mb-1">Bộ Môn Thi Đấu</label>
+          <select
+            value={newTourneySport}
+            onChange={(e) => setNewTourneySport(e.target.value)}
+            className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
+          >
+            <option value="Cầu lông">Cầu lông</option>
+            <option value="Pickleball">Pickleball</option>
+            <option value="Tennis">Tennis</option>
+            <option value="Bóng bàn">Bóng bàn</option>
+            <option value="Khác">Khác</option>
+          </select>
+        </div>
+        <div>
+          <label className="text-xs font-bold text-slate-400 block mb-1">Hình Thức</label>
+          <select
+            value={newTourneyMatchType}
+            onChange={(e: any) => setNewTourneyMatchType(e.target.value)}
+            className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
+          >
+            <option value="doubles">Đôi (2-2)</option>
+            <option value="singles">Đơn (1-1)</option>
+          </select>
+        </div>
+        <div>
+          <label className="text-xs font-bold text-slate-400 block mb-1">Thể Thức Thi Đấu</label>
+          <select
+            value={newTourneyFormat}
+            onChange={(e: any) => setNewTourneyFormat(e.target.value)}
+            className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
+          >
+            <option value="group_stage_knockout">Chia bảng + Loại trực tiếp</option>
+            <option value="round_robin">Vòng tròn tính điểm</option>
+            <option value="knockout">Loại trực tiếp (Knockout)</option>
+          </select>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        {newTourneyFormat !== 'knockout' && (
+          <div>
+            <label className="text-xs font-bold text-slate-400 block mb-1">Số Bảng Đấu</label>
+            <select
+              value={groupCount}
+              onChange={(e) => setGroupCount(Number(e.target.value))}
+              className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
+            >
+              <option value={1}>1 Bảng</option>
+              <option value={2}>2 Bảng (A, B)</option>
+              <option value={3}>3 Bảng (A, B, C)</option>
+              <option value={4}>4 Bảng (A, B, C, D)</option>
+            </select>
+          </div>
+        )}
+        <div>
+          <label className="text-xs font-bold text-slate-400 block mb-1">Cơ Cấu Giải Thưởng</label>
+          <input
+            type="text"
+            value={newTourneyPrize}
+            onChange={(e) => setNewTourneyPrize(e.target.value)}
+            className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
+          />
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div>
+          <label className="text-xs font-bold text-slate-400 block mb-1">Ngày Bắt Đầu</label>
+          <input
+            type="date"
+            value={newTourneyStartDate}
+            onChange={(e) => setNewTourneyStartDate(e.target.value)}
+            className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
+          />
+        </div>
+        <div>
+          <label className="text-xs font-bold text-slate-400 block mb-1">Ngày Kết Thúc</label>
+          <input
+            type="date"
+            value={newTourneyEndDate}
+            onChange={(e) => setNewTourneyEndDate(e.target.value)}
+            className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
+          />
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div>
+          <label className="text-xs font-bold text-slate-400 block mb-1">Mô Tả Giải</label>
+          <textarea
+            rows={2}
+            value={newTourneyDesc}
+            onChange={(e) => setNewTourneyDesc(e.target.value)}
+            placeholder="VD: Thi đấu vòng bảng tính điểm, chọn 2 đội nhất nhì mỗi bảng vào bán kết..."
+            className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
+          />
+        </div>
+        <div>
+          <label className="text-xs font-bold text-slate-400 block mb-1">Quy Định / Ghi Chú</label>
+          <textarea
+            rows={2}
+            value={newTourneyRules}
+            onChange={(e) => setNewTourneyRules(e.target.value)}
+            className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
+          />
+        </div>
+      </div>
+
+      <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-800">
+        {activeTourneyDetail && (
+          <button
+            type="button"
+            onClick={() => setShowCreateModal(false)}
+            className="px-4 py-2 rounded-lg bg-slate-800 text-slate-300 text-xs font-bold hover:bg-slate-700 cursor-pointer"
+          >
+            Hủy
+          </button>
+        )}
+        <button
+          type="submit"
+          className="px-5 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition cursor-pointer"
+        >
+          Tạo Giải &amp; Sang Bước 2 →
+        </button>
+      </div>
+    </form>
+  );
+
   return (
     <div className="space-y-8">
       {/* Top Bar / Tournament Selector & Actions */}
@@ -281,11 +536,19 @@ export const TournamentsView: React.FC = () => {
           <div className="flex items-center gap-2 mb-1">
             <Trophy className="w-6 h-6 text-amber-400" />
             <h1 className="text-2xl font-extrabold text-white">
-              Quản Lý Giải Đấu & Chia Bảng
+              {isClubAdmin ? 'Quản Lý Giải Đấu & Chia Bảng' : 'Giải Đấu & Bảng Xếp Hạng'}
             </h1>
+            {!isClubAdmin && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-[10px] font-bold text-slate-300 uppercase tracking-wider">
+                <Eye className="w-3 h-3" />
+                Chỉ xem
+              </span>
+            )}
           </div>
           <p className="text-xs text-slate-400">
-            Tổ chức các giải nội bộ và mở rộng, phân bảng đấu, cập nhật kết quả và vinh danh nhà vô địch
+            {isClubAdmin
+              ? 'Tổ chức các giải nội bộ và mở rộng, phân bảng đấu, cập nhật kết quả và vinh danh nhà vô địch'
+              : 'Theo dõi bảng đấu, lịch thi đấu, kết quả và bục vinh danh của CLB. Chỉ Admin CLB mới có quyền cập nhật.'}
           </p>
         </div>
 
@@ -295,6 +558,9 @@ export const TournamentsView: React.FC = () => {
             onChange={(e) => {
               const id = Number(e.target.value);
               setSelectedTourneyId(id);
+              setShowCreateModal(false);
+              setScheduleMessage(null);
+              setWizardStep(1);
               loadDetail(id);
             }}
             className="bg-slate-800 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm font-semibold text-white focus:outline-none focus:border-emerald-500 min-w-0"
@@ -309,7 +575,11 @@ export const TournamentsView: React.FC = () => {
           {isClubAdmin && (
             <button
               type="button"
-              onClick={() => setShowCreateModal(true)}
+              onClick={() => {
+                setShowCreateModal(true);
+                setWizardStep(1);
+                setScheduleMessage(null);
+              }}
               className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm shadow-md shadow-emerald-600/20 transition cursor-pointer shrink-0"
             >
               <Plus className="w-4 h-4" />
@@ -322,9 +592,23 @@ export const TournamentsView: React.FC = () => {
       {loading ? (
         <div className="p-12 text-center text-slate-400">Đang tải thông tin giải đấu...</div>
       ) : !activeTourneyDetail ? (
-        <div className="p-12 text-center text-slate-400 bg-slate-900 rounded-2xl border border-slate-800">
-          Chưa có giải đấu nào trong CLB này.
-        </div>
+        isClubAdmin && showCreateModal ? (
+          createTournamentForm
+        ) : (
+          <div className="p-12 text-center text-slate-400 bg-slate-900 rounded-2xl border border-slate-800 space-y-3">
+            <p>Chưa có giải đấu nào trong CLB này.</p>
+            {isClubAdmin && (
+              <button
+                type="button"
+                onClick={() => setShowCreateModal(true)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                Tạo Giải Đấu Đầu Tiên
+              </button>
+            )}
+          </div>
+        )
       ) : (
         <div className="space-y-8">
           
@@ -333,12 +617,21 @@ export const TournamentsView: React.FC = () => {
             <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-5">
               <div className="space-y-2 min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-xs px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-bold border border-emerald-500/30">
+                    {activeTourneyDetail.tournament.sport || 'Cầu lông'}
+                  </span>
                   <span className="text-xs px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 font-bold border border-amber-500/30">
-                    {activeTourneyDetail.tournament.format === 'group_stage_knockout' ? 'Chia Bảng + Vòng Loại Trực Tiếp' : 'Vòng Tròn Tính Điểm'}
+                    {formatLabel}
                   </span>
                   <span className="text-xs px-2.5 py-0.5 rounded-full bg-cyan-500/20 text-cyan-300 font-bold border border-cyan-500/30">
                     {activeTourneyDetail.tournament.matchType === 'doubles' ? 'Đôi Nam / Nữ' : 'Đơn'}
                   </span>
+                  {activeTourneyDetail.tournament.startDate && (
+                    <span className="text-xs px-2.5 py-0.5 rounded-full bg-slate-800 text-slate-300 font-bold border border-slate-700">
+                      {activeTourneyDetail.tournament.startDate}
+                      {activeTourneyDetail.tournament.endDate ? ` → ${activeTourneyDetail.tournament.endDate}` : ''}
+                    </span>
+                  )}
                 </div>
                 <h2 className="text-xl sm:text-2xl font-black text-white">{activeTourneyDetail.tournament.name}</h2>
                 <p className="text-sm text-slate-300 max-w-2xl">{activeTourneyDetail.tournament.description}</p>
@@ -353,7 +646,10 @@ export const TournamentsView: React.FC = () => {
                 <div className="flex flex-wrap items-center gap-2.5 w-full lg:w-auto">
                   <button
                     type="button"
-                    onClick={() => setShowAddTeamModal(true)}
+                    onClick={() => {
+                      setShowCreateModal(false);
+                      setWizardStep(2);
+                    }}
                     className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold border border-slate-700 transition cursor-pointer"
                   >
                     + Thêm Đội/Cặp Đấu
@@ -426,6 +722,314 @@ export const TournamentsView: React.FC = () => {
               </div>
             )}
           </div>
+
+          {/* Wizard Steps Navigator */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            {wizardSteps.map((item) => {
+              const active = wizardStep === item.step;
+              return (
+                <button
+                  key={item.step}
+                  type="button"
+                  onClick={() => {
+                    setWizardStep(item.step);
+                    if (item.step !== 1) setShowCreateModal(false);
+                  }}
+                  className={`text-left rounded-xl border px-4 py-3 transition cursor-pointer ${
+                    active
+                      ? 'border-emerald-500/70 bg-emerald-950/25'
+                      : 'border-slate-800 bg-slate-900/90 hover:border-slate-700'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span
+                      className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-black shrink-0 ${
+                        item.done
+                          ? 'bg-emerald-500 text-slate-950'
+                          : active
+                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/50'
+                            : 'bg-slate-800 text-slate-400'
+                      }`}
+                    >
+                      {item.done ? <CheckCircle2 className="w-4 h-4" /> : item.step}
+                    </span>
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                      Bước {item.step}
+                    </span>
+                  </div>
+                  <div className={`mt-2 text-sm font-extrabold ${active ? 'text-white' : 'text-slate-200'}`}>
+                    {item.title}
+                  </div>
+                  <div className="text-[11px] text-slate-400 mt-0.5">{item.detail}</div>
+                </button>
+              );
+            })}
+          </div>
+
+          {wizardStep === 1 && (
+            <div className="space-y-4">
+              {isClubAdmin && showCreateModal ? (
+                createTournamentForm
+              ) : (
+                <div className="bg-slate-900/90 rounded-2xl border border-slate-800 p-5 sm:p-6 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <h3 className="text-lg font-extrabold text-white flex items-center gap-2">
+                      <Trophy className="w-5 h-5 text-amber-400" />
+                      Thông Tin Giải Đấu
+                    </h3>
+                    {isClubAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => setShowCreateModal(true)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-emerald-400 transition cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        Tạo Giải Mới
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+                    {[
+                      ['Bộ môn', activeTourneyDetail.tournament.sport || 'Cầu lông'],
+                      ['Thể thức', formatLabel],
+                      ['Hình thức', activeTourneyDetail.tournament.matchType === 'doubles' ? 'Đôi (2-2)' : 'Đơn (1-1)'],
+                      ['Số bảng đấu', `${activeTourneyDetail.groups.length} bảng`],
+                      [
+                        'Thời gian',
+                        activeTourneyDetail.tournament.startDate
+                          ? `${activeTourneyDetail.tournament.startDate}${activeTourneyDetail.tournament.endDate ? ` → ${activeTourneyDetail.tournament.endDate}` : ''}`
+                          : 'Chưa cập nhật',
+                      ],
+                      ['Cơ cấu thưởng', activeTourneyDetail.tournament.prizePool || 'Chưa cập nhật'],
+                    ].map(([label, value]) => (
+                      <div key={label} className="rounded-xl bg-slate-950/70 border border-slate-800 px-3.5 py-2.5">
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">{label}</div>
+                        <div className="mt-1 font-semibold text-slate-100 break-words">{value}</div>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                    <div className="rounded-xl bg-slate-950/70 border border-slate-800 px-3.5 py-2.5">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Mô tả</div>
+                      <div className="mt-1 text-slate-300 whitespace-pre-wrap">
+                        {activeTourneyDetail.tournament.description || 'Chưa cập nhật'}
+                      </div>
+                    </div>
+                    <div className="rounded-xl bg-slate-950/70 border border-slate-800 px-3.5 py-2.5">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Quy định / Ghi chú</div>
+                      <div className="mt-1 text-slate-300 whitespace-pre-wrap">
+                        {activeTourneyDetail.tournament.rulesNote || 'Chưa cập nhật'}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {wizardStep === 2 && (
+            <div className="space-y-4">
+              {isClubAdmin && (
+                <form
+                  onSubmit={handleAddTeam}
+                  className="bg-slate-900/90 rounded-2xl border border-slate-800 p-5 sm:p-6 space-y-4"
+                >
+                  <h3 className="text-lg font-extrabold text-white flex items-center gap-2">
+                    <Users className="w-5 h-5 text-emerald-400" />
+                    Thêm Đội / Cặp Đấu
+                  </h3>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="text-xs font-bold text-slate-400 block mb-1">Tên Đội / Cặp Đấu *</label>
+                      <input
+                        type="text"
+                        required
+                        value={teamName}
+                        onChange={(e) => setTeamName(e.target.value)}
+                        placeholder="VD: Cặp Song Sát Hùng - Quân"
+                        className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-bold text-slate-400 block mb-1">
+                        Phân Bảng Đấu{activeTourneyDetail.groups.length > 0 ? ' *' : ''}
+                      </label>
+                      <select
+                        value={teamGroupId}
+                        onChange={(e) => setTeamGroupId(e.target.value)}
+                        required={activeTourneyDetail.groups.length > 0}
+                        className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
+                      >
+                        <option value="">-- Chưa xếp bảng --</option>
+                        {activeTourneyDetail.groups.map((g) => (
+                          <option key={g.id} value={g.id}>{g.name}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="text-xs font-bold text-slate-400 block mb-1">Thành Viên 1</label>
+                      <select
+                        value={player1Id}
+                        onChange={(e) => setPlayer1Id(e.target.value)}
+                        className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-white focus:outline-none focus:border-emerald-500"
+                      >
+                        <option value="">-- Tùy chọn --</option>
+                        {members.map((m) => (
+                          <option key={m.id} value={m.id}>{m.name}</option>
+                        ))}
+                      </select>
+                    </div>
+                    {activeTourneyDetail.tournament.matchType === 'doubles' && (
+                      <div>
+                        <label className="text-xs font-bold text-slate-400 block mb-1">Thành Viên 2</label>
+                        <select
+                          value={player2Id}
+                          onChange={(e) => setPlayer2Id(e.target.value)}
+                          className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-white focus:outline-none focus:border-emerald-500"
+                        >
+                          <option value="">-- Tùy chọn --</option>
+                          {members.map((m) => (
+                            <option key={m.id} value={m.id}>{m.name}</option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex justify-end">
+                    <button
+                      type="submit"
+                      className="px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition cursor-pointer"
+                    >
+                      + Thêm Đội Vào Bảng
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {activeTourneyDetail.groups.map((group) => {
+                  const groupTeams = activeTourneyDetail.teams.filter((t) => t.groupId === group.id);
+                  return (
+                    <div key={group.id} className="bg-slate-900/90 rounded-2xl border border-slate-800 overflow-hidden">
+                      <div className="bg-slate-800/80 px-4 py-2.5 border-b border-slate-700/80 flex items-center justify-between">
+                        <span className="font-extrabold text-white text-sm flex items-center gap-2">
+                          <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                          {group.name}
+                        </span>
+                        <span className="text-xs text-slate-400">{groupTeams.length} đội</span>
+                      </div>
+                      {groupTeams.length === 0 ? (
+                        <div className="px-4 py-5 text-center text-xs text-slate-500">Chưa có đội trong bảng này.</div>
+                      ) : (
+                        <ul className="divide-y divide-slate-800/80">
+                          {groupTeams.map((team) => {
+                            const player1 = members.find((m) => m.id === team.player1Id);
+                            const player2 = members.find((m) => m.id === team.player2Id);
+                            return (
+                              <li key={team.id} className="px-4 py-2.5 flex items-center justify-between gap-2 text-xs">
+                                <span className="font-semibold text-slate-100 truncate">{team.name}</span>
+                                <span className="text-slate-500 shrink-0 truncate max-w-[50%] text-right">
+                                  {[player1?.name, player2?.name].filter(Boolean).join(' & ') || '—'}
+                                </span>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      )}
+                    </div>
+                  );
+                })}
+
+                {activeTourneyDetail.teams.filter((t) => !t.groupId).length > 0 && (
+                  <div className="bg-slate-900/90 rounded-2xl border border-slate-800 overflow-hidden">
+                    <div className="bg-slate-800/80 px-4 py-2.5 border-b border-slate-700/80 flex items-center justify-between">
+                      <span className="font-extrabold text-white text-sm flex items-center gap-2">
+                        <span className="w-2 h-2 rounded-full bg-amber-400" />
+                        Chưa phân bảng
+                      </span>
+                      <span className="text-xs text-slate-400">
+                        {activeTourneyDetail.teams.filter((t) => !t.groupId).length} đội
+                      </span>
+                    </div>
+                    <ul className="divide-y divide-slate-800/80">
+                      {activeTourneyDetail.teams.filter((t) => !t.groupId).map((team) => (
+                        <li key={team.id} className="px-4 py-2.5 text-xs font-semibold text-slate-100 truncate">
+                          {team.name}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setWizardStep(3)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-emerald-400 transition cursor-pointer"
+                >
+                  Tiếp: Xếp Lịch Thi Đấu →
+                </button>
+              </div>
+            </div>
+          )}
+
+          {wizardStep === 3 && (
+            <>
+              {isClubAdmin && (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div className="rounded-2xl border border-emerald-500/30 bg-emerald-950/20 p-5 space-y-2">
+                      <h3 className="text-base font-extrabold text-white flex items-center gap-2">
+                        <Sparkles className="w-5 h-5 text-emerald-400" />
+                        Hệ Thống Xếp Trận
+                      </h3>
+                      <p className="text-xs text-slate-400">
+                        Tự xếp trận theo thể thức, số đội và số bảng: vòng bảng đá vòng tròn, loại trực tiếp ghép cặp theo nhánh và hiển thị ngay trên sơ đồ.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={handleAutoSchedule}
+                        disabled={scheduling || activeTourneyDetail.teams.length < 2}
+                        className="w-full mt-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-black transition cursor-pointer"
+                      >
+                        {scheduling ? 'Đang xếp trận...' : 'Xếp Trận Tự Động'}
+                      </button>
+                    </div>
+
+                    <div className="rounded-2xl border border-slate-700 bg-slate-900/90 p-5 space-y-2">
+                      <h3 className="text-base font-extrabold text-white flex items-center gap-2">
+                        <Edit3 className="w-5 h-5 text-amber-400" />
+                        Tự Tạo Trận
+                      </h3>
+                      <p className="text-xs text-slate-400">
+                        Chủ động chọn vòng đấu, bảng và cặp đội đối đầu. Phù hợp khi cần xếp tay trận bán kết, chung kết hoặc trận bù.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={openManualMatch}
+                        disabled={activeTourneyDetail.teams.length < 2}
+                        className="w-full mt-1 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 disabled:cursor-not-allowed border border-slate-700 text-emerald-400 text-xs font-black transition cursor-pointer"
+                      >
+                        + Tạo Trận Thủ Công
+                      </button>
+                    </div>
+                  </div>
+
+                  {scheduleMessage && (
+                    <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-2.5 text-xs font-semibold text-emerald-300">
+                      {scheduleMessage}
+                    </div>
+                  )}
+                </div>
+              )}
 
           {/* Visual Knockout Bracket & Stage Progress */}
           <KnockoutBracket
@@ -603,183 +1207,8 @@ export const TournamentsView: React.FC = () => {
               })}
             </div>
           </div>
-        </div>
-      )}
-
-      {/* MODAL 1: Create Tournament */}
-      {showCreateModal && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-lg p-6 space-y-4 shadow-2xl animate-in fade-in zoom-in-95">
-            <h3 className="text-xl font-bold text-white flex items-center gap-2">
-              <Trophy className="w-5 h-5 text-amber-400" />
-              Tạo Giải Đấu Mới
-            </h3>
-
-            <form onSubmit={handleCreateTournament} className="space-y-4">
-              <div>
-                <label className="text-xs font-bold text-slate-400 block mb-1">Tên Giải Đấu</label>
-                <input
-                  type="text"
-                  required
-                  value={newTourneyName}
-                  onChange={(e) => setNewTourneyName(e.target.value)}
-                  placeholder="VD: Giải Cầu Lông Mở Rộng Tân Xuân 2026"
-                  className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
-                />
-              </div>
-
-              <div>
-                <label className="text-xs font-bold text-slate-400 block mb-1">Mô tả / Thể lệ</label>
-                <textarea
-                  rows={2}
-                  value={newTourneyDesc}
-                  onChange={(e) => setNewTourneyDesc(e.target.value)}
-                  placeholder="VD: Thi đấu vòng bảng tính điểm, chọn 2 đội nhất nhì mỗi bảng vào bán kết..."
-                  className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="text-xs font-bold text-slate-400 block mb-1">Thể thức thi đấu</label>
-                  <select
-                    value={newTourneyFormat}
-                    onChange={(e: any) => setNewTourneyFormat(e.target.value)}
-                    className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
-                  >
-                    <option value="group_stage_knockout">Chia bảng + Loại trực tiếp</option>
-                    <option value="round_robin">Vòng tròn tính điểm</option>
-                    <option value="knockout">Loại trực tiếp (Knockout)</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="text-xs font-bold text-slate-400 block mb-1">Số bảng đấu</label>
-                  <select
-                    value={groupCount}
-                    onChange={(e) => setGroupCount(Number(e.target.value))}
-                    className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
-                  >
-                    <option value={2}>2 Bảng (Bảng A, Bảng B)</option>
-                    <option value={3}>3 Bảng (A, B, C)</option>
-                    <option value={4}>4 Bảng (A, B, C, D)</option>
-                  </select>
-                </div>
-              </div>
-
-              <div>
-                <label className="text-xs font-bold text-slate-400 block mb-1">Cơ cấu giải thưởng</label>
-                <input
-                  type="text"
-                  value={newTourneyPrize}
-                  onChange={(e) => setNewTourneyPrize(e.target.value)}
-                  className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
-                />
-              </div>
-
-              <div className="flex items-center justify-end gap-3 pt-3">
-                <button
-                  type="button"
-                  onClick={() => setShowCreateModal(false)}
-                  className="px-4 py-2 rounded-lg bg-slate-800 text-slate-300 text-xs font-bold hover:bg-slate-700 cursor-pointer"
-                >
-                  Hủy
-                </button>
-                <button
-                  type="submit"
-                  className="px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition cursor-pointer"
-                >
-                  Xác Nhận Tạo Giải
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* MODAL 2: Add Team / Pair */}
-      {showAddTeamModal && activeTourneyDetail && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-md p-6 space-y-4 shadow-2xl">
-            <h3 className="text-lg font-bold text-white flex items-center gap-2">
-              <Users className="w-5 h-5 text-emerald-400" />
-              Thêm Đội / Cặp Đấu Vào Giải
-            </h3>
-
-            <form onSubmit={handleAddTeam} className="space-y-4">
-              <div>
-                <label className="text-xs font-bold text-slate-400 block mb-1">Tên Đội / Tên Cặp Đấu</label>
-                <input
-                  type="text"
-                  required
-                  value={teamName}
-                  onChange={(e) => setTeamName(e.target.value)}
-                  placeholder="VD: Cặp Song Sát Hùng - Quân"
-                  className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
-                />
-              </div>
-
-              <div>
-                <label className="text-xs font-bold text-slate-400 block mb-1">Phân Bảng Đấu</label>
-                <select
-                  value={teamGroupId}
-                  onChange={(e) => setTeamGroupId(e.target.value)}
-                  className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
-                >
-                  <option value="">-- Chưa xếp bảng --</option>
-                  {activeTourneyDetail.groups.map(g => (
-                    <option key={g.id} value={g.id}>{g.name}</option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="text-xs font-bold text-slate-400 block mb-1">Thành viên 1</label>
-                  <select
-                    value={player1Id}
-                    onChange={(e) => setPlayer1Id(e.target.value)}
-                    className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-white focus:outline-none focus:border-emerald-500"
-                  >
-                    <option value="">-- Tùy chọn --</option>
-                    {members.map(m => (
-                      <option key={m.id} value={m.id}>{m.name}</option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="text-xs font-bold text-slate-400 block mb-1">Thành viên 2</label>
-                  <select
-                    value={player2Id}
-                    onChange={(e) => setPlayer2Id(e.target.value)}
-                    className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-white focus:outline-none focus:border-emerald-500"
-                  >
-                    <option value="">-- Tùy chọn --</option>
-                    {members.map(m => (
-                      <option key={m.id} value={m.id}>{m.name}</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div className="flex items-center justify-end gap-3 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setShowAddTeamModal(false)}
-                  className="px-4 py-2 rounded-lg bg-slate-800 text-slate-300 text-xs font-bold hover:bg-slate-700 cursor-pointer"
-                >
-                  Hủy
-                </button>
-                <button
-                  type="submit"
-                  className="px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition cursor-pointer"
-                >
-                  Lưu Đội Đấu
-                </button>
-              </div>
-            </form>
-          </div>
+            </>
+          )}
         </div>
       )}
 

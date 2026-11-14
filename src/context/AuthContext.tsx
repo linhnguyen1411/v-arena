@@ -1,7 +1,4 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
-import { User, onAuthStateChanged, signInWithPopup, signOut as fbSignOut } from 'firebase/auth';
-import { auth, googleAuthProvider } from '../lib/firebase.ts';
-import { api } from '../services/api.ts';
+import React, { createContext, useContext, useState } from 'react';
 
 interface ClubAdminSession {
   token: string;
@@ -9,11 +6,6 @@ interface ClubAdminSession {
 }
 
 interface AuthContextType {
-  user: User | null;
-  idToken: string | null;
-  loading: boolean;
-  signInWithGoogle: () => Promise<void>;
-  signOut: () => Promise<void>;
   clubSessions: Record<number, ClubAdminSession>;
   setClubAdminSession: (clubId: number, username: string, token: string) => void;
   clearClubAdminSession: (clubId: number) => void;
@@ -29,11 +21,6 @@ const STORAGE_KEY = 'vbadminton_club_admin_sessions';
 const VIEW_STORAGE_KEY = 'vbadminton_club_view_sessions';
 
 const AuthContext = createContext<AuthContextType>({
-  user: null,
-  idToken: null,
-  loading: true,
-  signInWithGoogle: async () => {},
-  signOut: async () => {},
   clubSessions: {},
   setClubAdminSession: () => {},
   clearClubAdminSession: () => {},
@@ -46,9 +33,6 @@ const AuthContext = createContext<AuthContextType>({
 });
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [user, setUser] = useState<User | null>(null);
-  const [idToken, setIdToken] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
   const [clubSessions, setClubSessions] = useState<Record<number, ClubAdminSession>>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
@@ -65,30 +49,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return {};
     }
   });
-
-  useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
-      setUser(currentUser);
-      if (currentUser) {
-        try {
-          const token = await currentUser.getIdToken();
-          setIdToken(token);
-          await api.syncAuthUser({
-            uid: currentUser.uid,
-            email: currentUser.email || '',
-            displayName: currentUser.displayName || undefined,
-          }, token);
-        } catch (err) {
-          console.error('Error getting ID token:', err);
-        }
-      } else {
-        setIdToken(null);
-      }
-      setLoading(false);
-    });
-
-    return () => unsubscribe();
-  }, []);
 
   const persistSessions = (next: Record<number, ClubAdminSession>) => {
     setClubSessions(next);
@@ -134,14 +94,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (clubId && clubSessions[clubId]?.token) {
       return clubSessions[clubId].token;
     }
-    return idToken || undefined;
+    return undefined;
   };
 
   const isAdminOfClub = (clubId?: number): boolean => {
-    if (clubId && clubSessions[clubId]?.token) {
-      return true;
-    }
-    return !!user;
+    return Boolean(clubId && clubSessions[clubId]?.token);
   };
 
   const hasViewAccessToClub = (clubId?: number): boolean => {
@@ -150,35 +107,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return Boolean(clubViewSessions[clubId]);
   };
 
-  const signInWithGoogle = async () => {
-    try {
-      const result = await signInWithPopup(auth, googleAuthProvider);
-      const token = await result.user.getIdToken();
-      setIdToken(token);
-    } catch (error: any) {
-      console.error('Google Sign-In failed:', error);
-      throw error;
-    }
-  };
-
-  const signOut = async () => {
-    try {
-      await fbSignOut(auth);
-      setUser(null);
-      setIdToken(null);
-    } catch (error) {
-      console.error('Sign out failed:', error);
-    }
-  };
-
   return (
     <AuthContext.Provider
       value={{
-        user,
-        idToken,
-        loading,
-        signInWithGoogle,
-        signOut,
         clubSessions,
         setClubAdminSession,
         clearClubAdminSession,

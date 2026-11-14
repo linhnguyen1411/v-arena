@@ -6,7 +6,7 @@ import { Member, Match } from '../types/index.ts';
 import { api } from '../services/api.ts';
 import { 
   Zap, Trophy, CheckCircle2, Trash2, Flame, 
-  Search, X, User, RefreshCw
+  Search, X, User, RefreshCw, Lock
 } from 'lucide-react';
 
 interface PlayerSlotProps {
@@ -328,6 +328,10 @@ export const QuickMatchEntry: React.FC = () => {
   const handleSubmitMatch = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeClub) return;
+    if (!isClubAdmin) {
+      alert('Chỉ Admin CLB mới có quyền ghi trận đấu. Vui lòng đăng nhập Admin!');
+      return;
+    }
 
     if (!hasScore) {
       alert('Vui lòng nhập tỉ số cho cả 2 đội!');
@@ -639,20 +643,27 @@ export const QuickMatchEntry: React.FC = () => {
           </div>
 
           {/* Submit Button */}
-          <button
-            type="submit"
-            disabled={submitting}
-            className="w-full py-4 rounded-2xl bg-gradient-to-r from-emerald-500 via-teal-500 to-emerald-400 text-slate-950 font-black text-sm sm:text-base shadow-xl shadow-emerald-500/25 active:scale-[0.98] transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
-          >
-            {submitting ? (
-              <span>Đang lưu trận đấu...</span>
-            ) : (
-              <>
-                <Zap className="w-5 h-5 fill-slate-950 shrink-0" />
-                <span>LƯU TRẬN ĐẤU (+{totalFundCalculated.toLocaleString('vi-VN')}đ QUỸ)</span>
-              </>
-            )}
-          </button>
+          {isClubAdmin ? (
+            <button
+              type="submit"
+              disabled={submitting}
+              className="w-full py-4 rounded-2xl bg-gradient-to-r from-emerald-500 via-teal-500 to-emerald-400 text-slate-950 font-black text-sm sm:text-base shadow-xl shadow-emerald-500/25 active:scale-[0.98] transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+            >
+              {submitting ? (
+                <span>Đang lưu trận đấu...</span>
+              ) : (
+                <>
+                  <Zap className="w-5 h-5 fill-slate-950 shrink-0" />
+                  <span>LƯU TRẬN ĐẤU (+{totalFundCalculated.toLocaleString('vi-VN')}đ QUỸ)</span>
+                </>
+              )}
+            </button>
+          ) : (
+            <div className="flex items-center justify-center gap-2 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs font-semibold text-amber-300">
+              <Lock className="w-4 h-4 shrink-0" />
+              <span>Chế độ xem — cần đăng nhập Admin để ghi trận</span>
+            </div>
+          )}
         </form>
       </div>
 

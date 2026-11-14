@@ -23,7 +23,7 @@ function toSlug(val: string): string {
 
 export const NewClubModal: React.FC<NewClubModalProps> = ({ isOpen, onClose }) => {
   const { refreshClubs, setActiveClub } = useClub();
-  const { setClubAdminSession, idToken } = useAuth();
+  const { setClubAdminSession } = useAuth();
 
   const [name, setName] = useState('');
   const [slug, setSlug] = useState('');
@@ -73,8 +73,7 @@ export const NewClubModal: React.FC<NewClubModalProps> = ({ isOpen, onClose }) =
           location: location.trim(),
           defaultLossFeePerPlayer: defaultFee,
           currency: 'VND',
-        },
-        idToken || undefined
+        }
       );
 
       setClubAdminSession(club.id, club.adminUsername || adminUsername.trim(), adminToken);

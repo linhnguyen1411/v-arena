@@ -5,7 +5,7 @@ import { Member } from '../types/index.ts';
 import { api } from '../services/api.ts';
 import { 
   Users, UserPlus, Phone, Award, Edit, Check, X, 
-  Search, ShieldCheck, Dumbbell
+  Search, ShieldCheck, Dumbbell, Eye
 } from 'lucide-react';
 
 export const MembersView: React.FC = () => {
@@ -23,6 +23,7 @@ export const MembersView: React.FC = () => {
   const [name, setName] = useState('');
   const [nickname, setNickname] = useState('');
   const [phone, setPhone] = useState('');
+  const [dateOfBirth, setDateOfBirth] = useState('');
   const [skillLevel, setSkillLevel] = useState<'beginner' | 'intermediate' | 'advanced' | 'pro'>('intermediate');
   const [dominantHand, setDominantHand] = useState<'left' | 'right'>('right');
 
@@ -47,12 +48,17 @@ export const MembersView: React.FC = () => {
   const handleCreateMember = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeClub) return;
+    if (!isClubAdmin) {
+      alert('Chỉ Admin CLB mới có quyền thêm thành viên. Vui lòng đăng nhập Admin!');
+      return;
+    }
 
     try {
       await api.createMember(activeClub.id, {
         name,
         nickname,
         phone,
+        dateOfBirth: dateOfBirth || null,
         skillLevel,
         dominantHand,
       }, getAuthTokenForClub(activeClub.id));
@@ -61,6 +67,7 @@ export const MembersView: React.FC = () => {
       setName('');
       setNickname('');
       setPhone('');
+      setDateOfBirth('');
       await loadMembers(activeClub.id);
     } catch (err: any) {
       console.error('Failed to create member:', err);
@@ -71,12 +78,17 @@ export const MembersView: React.FC = () => {
   const handleUpdateMember = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeClub || !editingMember) return;
+    if (!isClubAdmin) {
+      alert('Chỉ Admin CLB mới có quyền sửa thông tin thành viên. Vui lòng đăng nhập Admin!');
+      return;
+    }
 
     try {
       await api.updateMember(activeClub.id, editingMember.id, {
         name: editingMember.name,
         nickname: editingMember.nickname,
         phone: editingMember.phone,
+        dateOfBirth: editingMember.dateOfBirth || null,
         skillLevel: editingMember.skillLevel,
         dominantHand: editingMember.dominantHand,
         isActive: editingMember.isActive,
@@ -104,21 +116,34 @@ export const MembersView: React.FC = () => {
           <div className="flex items-center gap-2 mb-1">
             <Users className="w-6 h-6 text-emerald-400" />
             <h1 className="text-2xl font-extrabold text-white">
-              Quản Lý Thành Viên Câu Lạc Bộ
+              {isClubAdmin ? 'Quản Lý Thành Viên Câu Lạc Bộ' : 'Thành Viên Câu Lạc Bộ'}
             </h1>
+            {!isClubAdmin && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-[10px] font-bold text-slate-300 uppercase tracking-wider">
+                <Eye className="w-3 h-3" />
+                Chỉ xem
+              </span>
+            )}
           </div>
           <p className="text-xs text-slate-400">
             Danh sách vợt thủ, trình độ, liên hệ và tổng hợp chỉ số thi đấu & tiền quỹ
+            {!isClubAdmin && ' — chỉ Admin CLB mới có quyền thêm hoặc sửa.'}
           </p>
         </div>
 
-        <button
-          onClick={() => setShowAddModal(true)}
-          className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm shadow-md shadow-emerald-600/20 transition cursor-pointer self-start sm:self-auto"
-        >
-          <UserPlus className="w-4 h-4" />
-          + Thêm Thành Viên Mới
-        </button>
+        {isClubAdmin ? (
+          <button
+            onClick={() => setShowAddModal(true)}
+            className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm shadow-md shadow-emerald-600/20 transition cursor-pointer self-start sm:self-auto"
+          >
+            <UserPlus className="w-4 h-4" />
+            + Thêm Thành Viên Mới
+          </button>
+        ) : (
+          <span className="self-start sm:self-auto px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-[11px] font-semibold text-slate-400">
+            Chế độ xem — cần đăng nhập Admin để thêm/sửa
+          </span>
+        )}
       </div>
 
       {/* Search & Stats Bar */}
@@ -261,6 +286,16 @@ export const MembersView: React.FC = () => {
                 />
               </div>
 
+              <div>
+                <label className="text-xs font-bold text-slate-400 block mb-1">Ngày sinh</label>
+                <input
+                  type="date"
+                  value={dateOfBirth}
+                  onChange={(e) => setDateOfBirth(e.target.value)}
+                  className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="text-xs font-bold text-slate-400 block mb-1">Trình độ</label>
@@ -346,6 +381,16 @@ export const MembersView: React.FC = () => {
                   type="tel"
                   value={editingMember.phone || ''}
                   onChange={(e) => setEditingMember({ ...editingMember, phone: e.target.value })}
+                  className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+
+              <div>
+                <label className="text-xs font-bold text-slate-400 block mb-1">Ngày sinh</label>
+                <input
+                  type="date"
+                  value={editingMember.dateOfBirth || ''}
+                  onChange={(e) => setEditingMember({ ...editingMember, dateOfBirth: e.target.value || null })}
                   className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
                 />
               </div>

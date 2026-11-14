@@ -27,12 +27,14 @@ export const Header: React.FC<HeaderProps> = ({
   const isClubAdmin = activeClub ? isAdminOfClub(activeClub.id) : false;
 
   const navItems = [
-    { id: 'quick-match', label: 'Nhập Nhanh', icon: Zap, shortLabel: 'Ghi Trận' },
     { id: 'leaderboard', label: 'Vinh Danh', icon: Crown, shortLabel: 'Vinh Danh' },
     { id: 'funds', label: 'Sổ Quỹ', icon: CircleDollarSign, shortLabel: 'Sổ Quỹ' },
+    { id: 'members', label: 'Vợt Thủ', icon: Users, shortLabel: 'Vợt Thủ' },
+    { id: 'quick-match', label: 'Ghi Trận', icon: Zap, shortLabel: 'Ghi Trận' },
     { id: 'tournaments', label: 'Giải Đấu', icon: Trophy, shortLabel: 'Giải Đấu' },
-    { id: 'members', label: 'Thành Viên', icon: Users, shortLabel: 'Vợt Thủ' },
-    { id: 'admin', label: 'Quản Trị', icon: Settings, shortLabel: 'Quản Trị' },
+    ...(isClubAdmin
+      ? [{ id: 'admin', label: 'Quản Trị', icon: Settings, shortLabel: 'Quản Trị' }]
+      : []),
   ];
 
   const handleSelectTab = (tabId: string) => {
@@ -155,7 +157,10 @@ export const Header: React.FC<HeaderProps> = ({
 
       {/* Mobile Bottom Navigation Bar */}
       <nav className="md:hidden fixed bottom-0 left-0 right-0 z-50 bg-slate-950/95 backdrop-blur-lg border-t border-slate-800/90 pb-safe pt-1">
-        <div className="grid grid-cols-6 h-14">
+        <div
+          className="grid h-14"
+          style={{ gridTemplateColumns: `repeat(${navItems.length}, minmax(0, 1fr))` }}
+        >
           {navItems.map((item) => {
             const Icon = item.icon;
             const isActive = currentTab === item.id;

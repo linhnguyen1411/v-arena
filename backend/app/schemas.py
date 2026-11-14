@@ -1,0 +1,330 @@
+from datetime import datetime
+
+from pydantic import BaseModel, ConfigDict
+
+
+def to_camel(value: str) -> str:
+    first, *rest = value.split("_")
+    return first + "".join(part[:1].upper() + part[1:] for part in rest)
+
+
+class ORMModel(BaseModel):
+    model_config = ConfigDict(
+        from_attributes=True,
+        alias_generator=to_camel,
+        populate_by_name=True,
+    )
+
+
+class InputModel(BaseModel):
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+
+class ClubOut(ORMModel):
+    id: int
+    name: str
+    slug: str
+    description: str | None = None
+    location: str | None = None
+    phone: str | None = None
+    logo_url: str | None = None
+    default_loss_fee_per_player: int
+    currency: str
+    admin_username: str | None = None
+    admin_uid: str | None = None
+    created_at: datetime
+
+
+class MemberOut(ORMModel):
+    id: int
+    club_id: int
+    name: str
+    nickname: str | None = None
+    phone: str | None = None
+    date_of_birth: str | None = None
+    avatar_url: str | None = None
+    skill_level: str
+    dominant_hand: str
+    is_active: bool
+    total_matches: int
+    total_wins: int
+    total_losses: int
+    total_fund_contributed: int
+    created_at: datetime
+
+
+class MatchOut(ORMModel):
+    id: int
+    club_id: int
+    match_type: str
+    status: str
+    team1_player1_id: int | None = None
+    team1_player2_id: int | None = None
+    team1_name: str
+    team2_player1_id: int | None = None
+    team2_player2_id: int | None = None
+    team2_name: str
+    sets_team1: int
+    sets_team2: int
+    detail_score: str
+    winner_team: int
+    loss_fee_per_player: int
+    total_fund_collected: int
+    is_fund_paid: bool
+    note: str | None = None
+    court_name: str | None = None
+    tournament_id: int | None = None
+    recorded_by: str | None = None
+    played_at: datetime
+    created_at: datetime
+
+
+class TransactionOut(ORMModel):
+    id: int
+    club_id: int
+    type: str
+    category: str
+    amount: int
+    description: str
+    related_match_id: int | None = None
+    payer_member_id: int | None = None
+    date: str
+    recorded_by: str | None = None
+    created_at: datetime
+
+
+class TournamentOut(ORMModel):
+    id: int
+    club_id: int
+    name: str
+    description: str | None = None
+    sport: str | None = None
+    format: str
+    match_type: str
+    status: str
+    prize_pool: str | None = None
+    champion_team: str | None = None
+    runner_up_team: str | None = None
+    third_place_team: str | None = None
+    start_date: str | None = None
+    end_date: str | None = None
+    rules_note: str | None = None
+    created_at: datetime
+
+
+class TournamentGroupOut(ORMModel):
+    id: int
+    tournament_id: int
+    name: str
+    created_at: datetime
+
+
+class TournamentTeamOut(ORMModel):
+    id: int
+    tournament_id: int
+    group_id: int | None = None
+    name: str
+    player1_id: int | None = None
+    player2_id: int | None = None
+    points: int
+    matches_played: int
+    matches_won: int
+    matches_lost: int
+    sets_won: int
+    sets_lost: int
+    point_difference: int
+    rank: int
+    created_at: datetime
+
+
+class TournamentMatchOut(ORMModel):
+    id: int
+    tournament_id: int
+    group_id: int | None = None
+    stage: str
+    round_name: str
+    team1_id: int | None = None
+    team2_id: int | None = None
+    score: str | None = None
+    winner_team_id: int | None = None
+    status: str
+    order_index: int
+    scheduled_at: str | None = None
+    created_at: datetime
+
+
+class ClubAuthOut(BaseModel):
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    club: ClubOut
+    admin_token: str
+
+
+class ClubAuthMultipleOut(BaseModel):
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    multiple: bool = True
+    matches: list[ClubAuthOut]
+
+
+class PeriodStat(BaseModel):
+    income: int = 0
+    expense: int = 0
+
+
+class FundSummary(BaseModel):
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    current_balance: int
+    total_income: int
+    total_expense: int
+    match_loss_fund_income: int
+    membership_income: int
+    sponsor_income: int
+    court_expense: int
+    shuttle_expense: int
+    drink_expense: int
+    other_expense: int
+
+
+class FundReportOut(BaseModel):
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    summary: FundSummary
+    weekly_stats: dict[str, PeriodStat]
+    monthly_stats: dict[str, PeriodStat]
+    quarterly_stats: dict[str, PeriodStat]
+    yearly_stats: dict[str, PeriodStat]
+    top_champions: list[MemberOut]
+    top_fund_contributors: list[MemberOut]
+    transactions: list[TransactionOut]
+
+
+class ClubCreate(InputModel):
+    name: str
+    slug: str | None = None
+    admin_username: str
+    admin_password: str
+    view_password: str
+    phone: str
+    description: str = ""
+    location: str = ""
+    default_loss_fee_per_player: int = 20000
+    currency: str = "VND"
+
+
+class ClubUpdate(InputModel):
+    name: str | None = None
+    description: str | None = None
+    location: str | None = None
+    phone: str | None = None
+    default_loss_fee_per_player: int | None = None
+    view_password: str | None = None
+
+
+class ClubLogin(InputModel):
+    username: str
+    password: str
+
+
+class ViewVerifyBySlug(InputModel):
+    slug: str
+    password: str
+
+
+class ViewVerify(InputModel):
+    password: str
+
+
+class AuthSync(InputModel):
+    uid: str
+    email: str
+    display_name: str | None = None
+
+
+class MemberCreate(InputModel):
+    name: str
+    nickname: str | None = ""
+    phone: str | None = ""
+    date_of_birth: str | None = None
+    avatar_url: str | None = None
+    skill_level: str = "intermediate"
+    dominant_hand: str = "right"
+
+
+class MemberUpdate(InputModel):
+    name: str | None = None
+    nickname: str | None = None
+    phone: str | None = None
+    date_of_birth: str | None = None
+    avatar_url: str | None = None
+    skill_level: str | None = None
+    dominant_hand: str | None = None
+    is_active: bool | None = None
+
+
+class MatchCreate(InputModel):
+    match_type: str
+    team1_player1_id: int | None = None
+    team1_player2_id: int | None = None
+    team1_name: str | None = None
+    team2_player1_id: int | None = None
+    team2_player2_id: int | None = None
+    team2_name: str | None = None
+    detail_score: str | None = None
+    winner_team: int | None = None
+    loss_fee_per_player: int | None = None
+    note: str | None = None
+    court_name: str | None = None
+
+
+class TransactionCreate(InputModel):
+    type: str
+    category: str
+    amount: int
+    description: str
+    date: str | None = None
+    recorded_by: str | None = None
+
+
+class TournamentCreate(InputModel):
+    name: str
+    description: str | None = ""
+    sport: str = "Cầu lông"
+    format: str = "group_stage_knockout"
+    match_type: str = "doubles"
+    prize_pool: str | None = None
+    start_date: str | None = None
+    end_date: str | None = None
+    rules_note: str | None = None
+    group_count: int = 2
+
+
+class TournamentTeamCreate(InputModel):
+    name: str
+    group_id: int | None = None
+    player1_id: int | None = None
+    player2_id: int | None = None
+
+
+class TournamentMatchCreate(InputModel):
+    group_id: int | None = None
+    stage: str = "group"
+    round_name: str = "Vòng bảng"
+    team1_id: int | None = None
+    team2_id: int | None = None
+    scheduled_at: str | None = ""
+    order_index: int = 0
+
+
+class TournamentScoreUpdate(InputModel):
+    score: str
+    winner_team_id: int | None = None
+    points_diff: int | None = None
+
+
+class TournamentPodiumUpdate(InputModel):
+    champion_team: str | None = None
+    runner_up_team: str | None = None
+    third_place_team: str | None = None
+    status: str | None = "completed"

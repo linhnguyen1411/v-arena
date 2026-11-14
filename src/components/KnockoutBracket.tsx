@@ -542,7 +542,9 @@ export const KnockoutBracket: React.FC<KnockoutBracketProps> = ({
               <span>Sơ Đồ Vòng Loại Trực Tiếp (Knockout)</span>
             </h3>
             <p className="text-xs text-slate-400">
-              Giải đấu hiện đang chạy thể thức Vòng tròn tính điểm. Thêm trận Bán kết hoặc Chung kết nếu bạn muốn mở vòng tranh cúp.
+              {isClubAdmin
+                ? 'Giải đấu hiện đang chạy thể thức Vòng tròn tính điểm. Thêm trận Bán kết hoặc Chung kết nếu bạn muốn mở vòng tranh cúp.'
+                : 'Giải đấu hiện đang chạy thể thức Vòng tròn tính điểm. Vòng loại trực tiếp sẽ hiển thị khi Admin CLB mở trận tranh cúp.'}
             </p>
           </div>
           {isClubAdmin && onCreateMatch && (
