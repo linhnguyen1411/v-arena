@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { useClub } from '../context/ClubContext.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
 import { api } from '../services/api.ts';
-import { Building2, X, User, Lock, Phone, Link2, MapPin } from 'lucide-react';
+import { Building2, X, User, Lock, Phone, Link2, MapPin, Eye, EyeOff, CheckCircle2 } from 'lucide-react';
 
 interface NewClubModalProps {
   isOpen: boolean;
@@ -22,7 +22,7 @@ function toSlug(val: string): string {
 }
 
 export const NewClubModal: React.FC<NewClubModalProps> = ({ isOpen, onClose }) => {
-  const { refreshClubs, setActiveClub } = useClub();
+  const { clubs, refreshClubs, setActiveClub } = useClub();
   const { setClubAdminSession } = useAuth();
 
   const [name, setName] = useState('');
@@ -31,10 +31,13 @@ export const NewClubModal: React.FC<NewClubModalProps> = ({ isOpen, onClose }) =
   const [adminUsername, setAdminUsername] = useState('');
   const [adminPassword, setAdminPassword] = useState('');
   const [viewPassword, setViewPassword] = useState('');
+  const [showViewPassword, setShowViewPassword] = useState(false);
   const [phone, setPhone] = useState('');
   const [location, setLocation] = useState('');
   const [defaultFee, setDefaultFee] = useState<number>(20000);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [slugError, setSlugError] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   if (!isOpen) return null;
@@ -44,11 +47,15 @@ export const NewClubModal: React.FC<NewClubModalProps> = ({ isOpen, onClose }) =
     if (!slugEdited) {
       setSlug(toSlug(val));
     }
+    setErrorMsg(null);
+    setSlugError(null);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting || successMsg) return;
     setErrorMsg(null);
+    setSlugError(null);
 
     if (!name.trim() || !adminUsername.trim() || !adminPassword.trim() || !viewPassword.trim() || !phone.trim()) {
       setErrorMsg('Vui lòng điền đủ Tên CLB, ID Admin, Mật khẩu Admin, Mật khẩu CLB và SĐT.');
@@ -60,12 +67,18 @@ export const NewClubModal: React.FC<NewClubModalProps> = ({ isOpen, onClose }) =
       return;
     }
 
+    const finalSlug = slug.trim() || toSlug(name);
+    if (clubs.some((club) => club.slug === finalSlug)) {
+      setSlugError('Slug này đã được sử dụng, vui lòng chọn slug khác.');
+      return;
+    }
+
     try {
       setSubmitting(true);
       const { club, adminToken } = await api.createClub(
         {
           name: name.trim(),
-          slug: slug.trim() || toSlug(name),
+          slug: finalSlug,
           adminUsername: adminUsername.trim(),
           adminPassword: adminPassword,
           viewPassword: viewPassword.trim(),
@@ -80,17 +93,26 @@ export const NewClubModal: React.FC<NewClubModalProps> = ({ isOpen, onClose }) =
       await refreshClubs();
       setActiveClub(club, true);
 
-      setName('');
-      setSlug('');
-      setSlugEdited(false);
-      setAdminUsername('');
-      setAdminPassword('');
-      setViewPassword('');
-      setPhone('');
-      setLocation('');
-      onClose();
+      setSuccessMsg(`Đã tạo CLB "${club.name}" — bạn đã được đăng nhập Admin.`);
+      setTimeout(() => {
+        setName('');
+        setSlug('');
+        setSlugEdited(false);
+        setAdminUsername('');
+        setAdminPassword('');
+        setViewPassword('');
+        setPhone('');
+        setLocation('');
+        setSuccessMsg(null);
+        onClose();
+      }, 1400);
     } catch (err: any) {
-      setErrorMsg(err.message || 'Không thể tạo CLB mới. Vui lòng thử lại.');
+      const message = err.message || 'Không thể tạo CLB mới. Vui lòng thử lại.';
+      if (/slug/i.test(message)) {
+        setSlugError(message);
+      } else {
+        setErrorMsg(message);
+      }
     } finally {
       setSubmitting(false);
     }
@@ -113,20 +135,26 @@ export const NewClubModal: React.FC<NewClubModalProps> = ({ isOpen, onClose }) =
           </button>
         </div>
 
+        {successMsg && (
+          <div className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-xs font-semibold flex items-start gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{successMsg}</span>
+          </div>
+        )}
+
         {errorMsg && (
           <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-300 text-xs font-semibold">
             {errorMsg}
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="space-y-3.5">
+        <form onSubmit={handleSubmit} noValidate className="space-y-3.5">
           <div>
             <label className="text-xs font-bold text-slate-300 block mb-1">
               Tên Câu Lạc Bộ <span className="text-rose-400">*</span>
             </label>
             <input
               type="text"
-              required
               value={name}
               onChange={(e) => handleNameChange(e.target.value)}
               placeholder="VD: CLB Cầu Lông Bình Thạnh"
@@ -139,20 +167,25 @@ export const NewClubModal: React.FC<NewClubModalProps> = ({ isOpen, onClose }) =
               <Link2 className="w-3.5 h-3.5 text-emerald-400" />
               Đường dẫn riêng (Slug CLB)
             </label>
-            <div className="flex items-center bg-slate-950 border border-slate-700 rounded-xl overflow-hidden focus-within:border-emerald-500">
+            <div className={`flex items-center bg-slate-950 border rounded-xl overflow-hidden focus-within:border-emerald-500 ${
+              slugError ? 'border-rose-500/70' : 'border-slate-700'
+            }`}>
               <span className="pl-3 pr-1 text-xs font-mono text-slate-500 select-none">/</span>
               <input
                 type="text"
-                required
                 value={slug}
                 onChange={(e) => {
                   setSlugEdited(true);
                   setSlug(toSlug(e.target.value));
+                  setSlugError(null);
                 }}
                 placeholder="ten-clb"
                 className="w-full bg-transparent pr-3 py-2.5 text-sm font-mono text-emerald-400 focus:outline-none"
               />
             </div>
+            {slugError && (
+              <p className="mt-1 text-[11px] font-semibold text-rose-400">{slugError}</p>
+            )}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -163,10 +196,9 @@ export const NewClubModal: React.FC<NewClubModalProps> = ({ isOpen, onClose }) =
               </label>
               <input
                 type="text"
-                required
                 autoComplete="username"
                 value={adminUsername}
-                onChange={(e) => setAdminUsername(e.target.value)}
+                onChange={(e) => { setAdminUsername(e.target.value); setErrorMsg(null); }}
                 placeholder="VD: admin_clb"
                 className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500"
               />
@@ -179,10 +211,9 @@ export const NewClubModal: React.FC<NewClubModalProps> = ({ isOpen, onClose }) =
               </label>
               <input
                 type="password"
-                required
                 autoComplete="new-password"
                 value={adminPassword}
-                onChange={(e) => setAdminPassword(e.target.value)}
+                onChange={(e) => { setAdminPassword(e.target.value); setErrorMsg(null); }}
                 placeholder="Nhập mật khẩu Admin"
                 className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500"
               />
@@ -194,14 +225,24 @@ export const NewClubModal: React.FC<NewClubModalProps> = ({ isOpen, onClose }) =
               <Lock className="w-3.5 h-3.5 text-amber-400" />
               Mật Khẩu CLB (Để vào xem /{slug || 'ten-clb'}) <span className="text-rose-400">*</span>
             </label>
-            <input
-              type="text"
-              required
-              value={viewPassword}
-              onChange={(e) => setViewPassword(e.target.value)}
-              placeholder="Đặt mật khẩu riêng cho thành viên xem CLB (khác MK Admin)"
-              className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500"
-            />
+            <div className="relative">
+              <input
+                type={showViewPassword ? 'text' : 'password'}
+                value={viewPassword}
+                onChange={(e) => { setViewPassword(e.target.value); setErrorMsg(null); }}
+                placeholder="Đặt mật khẩu riêng cho thành viên xem CLB (khác MK Admin)"
+                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 pr-10 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500"
+              />
+              <button
+                type="button"
+                onClick={() => setShowViewPassword((visible) => !visible)}
+                className="absolute right-2 top-2 p-1.5 text-slate-400 hover:text-white rounded-lg transition cursor-pointer"
+                title={showViewPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                aria-label={showViewPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+              >
+                {showViewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -212,9 +253,8 @@ export const NewClubModal: React.FC<NewClubModalProps> = ({ isOpen, onClose }) =
               </label>
               <input
                 type="tel"
-                required
                 value={phone}
-                onChange={(e) => setPhone(e.target.value)}
+                onChange={(e) => { setPhone(e.target.value); setErrorMsg(null); }}
                 placeholder="0901234567"
                 className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500"
               />

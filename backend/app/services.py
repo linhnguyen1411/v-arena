@@ -4,7 +4,7 @@ from datetime import date
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .models import Member, TournamentMatch, TournamentTeam, Transaction
+from .models import Match, Member, Tournament, TournamentMatch, TournamentTeam, Transaction
 from .schemas import FundReportOut, FundSummary, MemberOut, PeriodStat
 
 
@@ -37,6 +37,7 @@ def period_keys(date_str: str) -> dict[str, str]:
 
 
 def compute_fund_report(db: Session, club_id: int) -> FundReportOut:
+    recompute_member_stats(db, club_id)
     transactions = db.scalars(
         select(Transaction)
         .where(Transaction.club_id == club_id)
@@ -157,6 +158,74 @@ def score_point_difference(score: str | None) -> int | None:
     return total if found else None
 
 
+def recompute_member_stats(db: Session, club_id: int) -> None:
+    """Rebuild every member's match counters from club matches and completed tournament matches."""
+    members = db.scalars(select(Member).where(Member.club_id == club_id)).all()
+    by_id = {member.id: member for member in members}
+    for member in members:
+        member.total_matches = 0
+        member.total_wins = 0
+        member.total_losses = 0
+        member.total_fund_contributed = 0
+
+    def apply(player_ids: list[int | None], won: bool, fund_fee: int) -> None:
+        for player_id in player_ids:
+            if not player_id:
+                continue
+            member = by_id.get(int(player_id))
+            if member is None:
+                continue
+            member.total_matches += 1
+            if won:
+                member.total_wins += 1
+            else:
+                member.total_losses += 1
+                member.total_fund_contributed += fund_fee
+
+    for match in db.scalars(select(Match).where(Match.club_id == club_id)).all():
+        team1 = [match.team1_player1_id, match.team1_player2_id]
+        team2 = [match.team2_player1_id, match.team2_player2_id]
+        if match.winner_team == 1:
+            winners, losers = team1, team2
+        elif match.winner_team == 2:
+            winners, losers = team2, team1
+        else:
+            continue
+        fee = int(match.loss_fee_per_player or 0)
+        apply(winners, True, 0)
+        apply(losers, False, fee)
+
+    tournament_teams = db.scalars(
+        select(TournamentTeam)
+        .join(Tournament, Tournament.id == TournamentTeam.tournament_id)
+        .where(Tournament.club_id == club_id)
+    ).all()
+    if tournament_teams:
+        team_map = {team.id: team for team in tournament_teams}
+        tournament_ids = {team.tournament_id for team in tournament_teams}
+        completed = db.scalars(
+            select(TournamentMatch).where(
+                TournamentMatch.tournament_id.in_(tournament_ids),
+                TournamentMatch.status == "completed",
+            )
+        ).all()
+        for match in completed:
+            team1 = team_map.get(match.team1_id) if match.team1_id else None
+            team2 = team_map.get(match.team2_id) if match.team2_id else None
+            if match.winner_team_id == match.team1_id:
+                winners, losers = team1, team2
+            elif match.winner_team_id == match.team2_id:
+                winners, losers = team2, team1
+            else:
+                continue
+            if winners is None or losers is None:
+                continue
+            apply([winners.player1_id, winners.player2_id], True, 0)
+            apply([losers.player1_id, losers.player2_id], False, 0)
+
+    db.flush()
+
+
 def recompute_tournament_team_stats(db: Session, tournament_id: int) -> None:
     db.flush()
     teams = db.scalars(
@@ -177,6 +246,7 @@ def recompute_tournament_team_stats(db: Session, tournament_id: int) -> None:
     matches = db.scalars(
         select(TournamentMatch).where(
             TournamentMatch.tournament_id == tournament_id,
+            TournamentMatch.stage == "group",
             TournamentMatch.status == "completed",
         )
     ).all()

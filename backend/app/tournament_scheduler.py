@@ -223,11 +223,19 @@ def _schedule_group_stage_knockout(
 ) -> str | None:
     if not groups:
         return None
-    if any(not _group_is_complete(matches, group.id) for group in groups):
-        return "vòng bảng"
 
     standings = {group.id: _sorted_group_teams(teams, group.id) for group in groups}
     if any(len(rows) < 2 for rows in standings.values()):
+        return "vòng bảng"
+
+    # With a single group of exactly two teams both finalists are already known,
+    # so the final can be created right away instead of waiting for the group game.
+    if len(groups) == 1 and len(standings[groups[0].id]) == 2:
+        table = standings[groups[0].id]
+        _schedule_bracket_rounds(db, tournament.id, creator, [table[0], table[1]], 2)
+        return "knockout"
+
+    if any(not _group_is_complete(matches, group.id) for group in groups):
         return "vòng bảng"
 
     if len(groups) == 1:

@@ -1,4 +1,4 @@
-import { Club, Member, Match, Tournament, TournamentGroup, TournamentTeam, TournamentMatch, FundReport, Transaction } from '../types/index.ts';
+import { Club, Member, Match, Tournament, TournamentGroup, TournamentTeam, TournamentMatch, FundReport, Transaction, SuperOverview, SuperClubRow } from '../types/index.ts';
 
 const API_BASE = '/api';
 
@@ -12,6 +12,30 @@ async function parseError(res: Response, fallback: string): Promise<never> {
     }
     throw new Error(fallback);
   }
+}
+
+async function superRequest<T>(path: string, token: string, options: RequestInit = {}): Promise<T> {
+  const res = await fetch(`${API_BASE}/super${path}`, {
+    ...options,
+    headers: {
+      'Content-Type': 'application/json',
+      'x-super-token': token,
+      ...(options.headers || {}),
+    },
+  });
+  if (!res.ok) {
+    let message = 'Không thể thực hiện thao tác Super Admin';
+    try {
+      const data = await res.json();
+      if (data?.error) message = data.error;
+    } catch {
+      // Ignore invalid error body
+    }
+    const error = new Error(message) as Error & { status?: number };
+    error.status = res.status;
+    throw error;
+  }
+  return res.json();
 }
 
 export const api = {
@@ -314,6 +338,66 @@ export const api = {
     });
     if (!res.ok) await parseError(res, 'Không thể vinh danh bục vô địch');
     return res.json();
+  },
+
+  // Super Admin
+  superLogin: async (username: string, password: string): Promise<{ username: string; superToken: string }> => {
+    const res = await fetch(`${API_BASE}/super/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password }),
+    });
+    if (!res.ok) await parseError(res, 'Tài khoản hoặc mật khẩu Super Admin không đúng');
+    return res.json();
+  },
+
+  superMe: async (token: string): Promise<{ username: string; createdAt: string }> => {
+    return superRequest('/me', token);
+  },
+
+  superOverview: async (token: string): Promise<SuperOverview> => {
+    return superRequest('/overview', token);
+  },
+
+  superListClubs: async (token: string): Promise<SuperClubRow[]> => {
+    return superRequest('/clubs', token);
+  },
+
+  superCreateClub: async (token: string, clubData: Record<string, unknown>): Promise<Club> => {
+    return superRequest('/clubs', token, {
+      method: 'POST',
+      body: JSON.stringify(clubData),
+    });
+  },
+
+  superUpdateClubCredentials: async (
+    token: string,
+    clubId: number,
+    data: { adminUsername?: string; adminPassword?: string; viewPassword?: string }
+  ): Promise<Club> => {
+    return superRequest(`/clubs/${clubId}/credentials`, token, {
+      method: 'PATCH',
+      body: JSON.stringify(data),
+    });
+  },
+
+  superDeleteClub: async (token: string, clubId: number): Promise<{ success: boolean; message: string }> => {
+    return superRequest(`/clubs/${clubId}`, token, { method: 'DELETE' });
+  },
+
+  superImpersonate: async (token: string, clubId: number): Promise<{ club: Club; adminToken: string }> => {
+    return superRequest(`/clubs/${clubId}/impersonate`, token, { method: 'POST' });
+  },
+
+  superChangePassword: async (
+    token: string,
+    currentPassword: string,
+    newPassword: string
+  ): Promise<{ success: boolean; message: string }> => {
+    return superRequest('/password', token, {
+      method: 'POST',
+      body: JSON.stringify({ currentPassword, newPassword }),
+    });
   },
 
   // Auth sync

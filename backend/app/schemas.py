@@ -20,6 +20,10 @@ class InputModel(BaseModel):
     model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
 
 
+class ResponseModel(BaseModel):
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+
 class ClubOut(ORMModel):
     id: int
     name: str
@@ -328,3 +332,79 @@ class TournamentPodiumUpdate(InputModel):
     runner_up_team: str | None = None
     third_place_team: str | None = None
     status: str | None = "completed"
+
+
+class SuperLogin(InputModel):
+    username: str
+    password: str
+
+
+class SuperAuthOut(ResponseModel):
+    username: str
+    super_token: str
+
+
+class SuperMeOut(ResponseModel):
+    username: str
+    created_at: datetime
+
+
+class SuperPasswordUpdate(InputModel):
+    current_password: str
+    new_password: str
+
+
+class SuperClubCredentialsUpdate(InputModel):
+    admin_username: str | None = None
+    admin_password: str | None = None
+    view_password: str | None = None
+
+
+class SuperClubRow(ClubOut):
+    member_count: int = 0
+    match_count: int = 0
+    tournament_count: int = 0
+    total_income: int = 0
+    total_expense: int = 0
+    balance: int = 0
+
+
+class SuperTotals(ResponseModel):
+    club_count: int
+    member_count: int
+    match_count: int
+    tournament_count: int
+    transaction_count: int
+    total_income: int
+    total_expense: int
+    balance: int
+    match_fund_collected: int
+
+
+class SuperRecentMatch(ResponseModel):
+    id: int
+    club_id: int
+    club_name: str
+    team1_name: str
+    team2_name: str
+    detail_score: str
+    winner_team: int
+    played_at: datetime
+
+
+class SuperRecentTransaction(ResponseModel):
+    id: int
+    club_id: int
+    club_name: str
+    type: str
+    category: str
+    amount: int
+    description: str
+    date: str
+
+
+class SuperOverviewOut(ResponseModel):
+    totals: SuperTotals
+    clubs: list[SuperClubRow]
+    recent_matches: list[SuperRecentMatch]
+    recent_transactions: list[SuperRecentTransaction]

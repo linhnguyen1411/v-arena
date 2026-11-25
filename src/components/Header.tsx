@@ -2,9 +2,10 @@ import React, { useState } from 'react';
 import { useClub } from '../context/ClubContext.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
 import { BrandLogo } from './BrandLogo.tsx';
+import { ClubQrShareModal } from './ClubQrShareModal.tsx';
 import { 
   Zap, Trophy, CircleDollarSign, Crown, Users, 
-  Settings, ChevronDown, PlusCircle, Building2, MapPin, X, Check, Lock, ShieldCheck, LogOut, Home
+  Settings, ChevronDown, PlusCircle, Building2, MapPin, X, Check, Lock, ShieldCheck, LogOut, Home, QrCode
 } from 'lucide-react';
 
 interface HeaderProps {
@@ -21,10 +22,27 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenAdminLoginModal,
 }) => {
   const { clubs, activeClub, setActiveClub, goHome } = useClub();
-  const { isAdminOfClub, clearClubAdminSession } = useAuth();
+  const {
+    isAdminOfClub,
+    clearClubAdminSession,
+    clearClubViewSession,
+    clubSessions,
+    clubViewSessions,
+  } = useAuth();
   const [clubModalOpen, setClubModalOpen] = useState(false);
+  const [qrModalOpen, setQrModalOpen] = useState(false);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
 
   const isClubAdmin = activeClub ? isAdminOfClub(activeClub.id) : false;
+  const adminUsername = activeClub ? clubSessions[activeClub.id]?.username : undefined;
+  const hasViewSession = activeClub && !isClubAdmin ? Boolean(clubViewSessions[activeClub.id]) : false;
+
+  const handleLogout = () => {
+    if (!activeClub) return;
+    clearClubAdminSession(activeClub.id);
+    clearClubViewSession(activeClub.id);
+    setAccountMenuOpen(false);
+  };
 
   const navItems = [
     { id: 'leaderboard', label: 'Vinh Danh', icon: Crown, shortLabel: 'Vinh Danh' },
@@ -88,24 +106,89 @@ export const Header: React.FC<HeaderProps> = ({
               </button>
             </div>
 
-            {/* Right Actions: Admin Status Icon + Tạo Nhanh CLB */}
+            {/* Right Actions: QR & Share + Admin Status + Tạo Nhanh CLB */}
             <div className="flex items-center gap-1.5 shrink-0">
               {activeClub && (
-                isClubAdmin ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (confirm('Đăng xuất quyền Admin của CLB này?')) {
-                        clearClubAdminSession(activeClub.id);
-                      }
-                    }}
-                    className="flex items-center gap-1 px-2 py-1.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-[11px] font-bold transition cursor-pointer"
-                    title="Đang đăng nhập Admin (Bấm để đăng xuất)"
-                  >
-                    <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-                    <span className="hidden sm:inline">Admin</span>
-                    <LogOut className="w-3 h-3 opacity-70" />
-                  </button>
+                <button
+                  type="button"
+                  onClick={() => setQrModalOpen(true)}
+                  className="p-2 sm:px-2.5 sm:py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 text-xs font-semibold transition cursor-pointer flex items-center gap-1"
+                  title="Mã QR & chia sẻ CLB cho thành viên quét"
+                >
+                  <QrCode className="w-3.5 h-3.5 text-emerald-400" />
+                  <span className="hidden sm:inline text-[11px]">QR</span>
+                </button>
+              )}
+
+              {activeClub && (
+                (isClubAdmin || hasViewSession) ? (
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={() => setAccountMenuOpen((open) => !open)}
+                      className={`flex items-center gap-1 px-2 py-1.5 rounded-xl border text-[11px] font-bold transition cursor-pointer ${
+                        isClubAdmin
+                          ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400'
+                          : 'bg-slate-900 border-slate-700 text-slate-300'
+                      }`}
+                      title={isClubAdmin ? 'Tài khoản Admin CLB' : 'Tài khoản (chế độ xem)'}
+                      aria-haspopup="menu"
+                      aria-expanded={accountMenuOpen}
+                    >
+                      {isClubAdmin ? (
+                        <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                      ) : (
+                        <Lock className="w-3.5 h-3.5 shrink-0 text-amber-400" />
+                      )}
+                      <span className="hidden sm:inline">{isClubAdmin ? 'Admin' : 'Khách'}</span>
+                      <ChevronDown className={`w-3 h-3 opacity-70 transition-transform ${accountMenuOpen ? 'rotate-180' : ''}`} />
+                    </button>
+
+                    {accountMenuOpen && (
+                      <>
+                        <div
+                          className="fixed inset-0 z-40"
+                          onClick={() => setAccountMenuOpen(false)}
+                        />
+                        <div
+                          role="menu"
+                          className="absolute right-0 top-full mt-2 z-50 w-56 rounded-xl border border-slate-700 bg-slate-900 shadow-2xl overflow-hidden"
+                        >
+                          <div className="px-3.5 py-3 border-b border-slate-800">
+                            <p className="text-[11px] text-slate-400">
+                              {isClubAdmin ? 'Đang đăng nhập Admin' : 'Đang xem với mật khẩu CLB'}
+                            </p>
+                            <p className="text-sm font-bold text-slate-100 truncate">
+                              {isClubAdmin ? (adminUsername || 'Admin CLB') : activeClub.name}
+                            </p>
+                          </div>
+                          {!isClubAdmin && (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setAccountMenuOpen(false);
+                                onOpenAdminLoginModal();
+                              }}
+                              className="w-full flex items-center gap-2 px-3.5 py-2.5 text-xs font-semibold text-slate-200 hover:bg-slate-800 transition cursor-pointer"
+                            >
+                              <Lock className="w-3.5 h-3.5 text-amber-400" />
+                              Đăng nhập Admin
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={handleLogout}
+                            className="w-full flex items-center gap-2 px-3.5 py-2.5 text-xs font-semibold text-rose-400 hover:bg-rose-500/10 transition cursor-pointer"
+                          >
+                            <LogOut className="w-3.5 h-3.5" />
+                            Đăng xuất
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </div>
                 ) : (
                   <button
                     type="button"
@@ -182,6 +265,15 @@ export const Header: React.FC<HeaderProps> = ({
           })}
         </div>
       </nav>
+
+      {/* QR & Share Modal */}
+      {activeClub && (
+        <ClubQrShareModal
+          club={activeClub}
+          isOpen={qrModalOpen}
+          onClose={() => setQrModalOpen(false)}
+        />
+      )}
 
       {/* Club Switcher Modal / Bottom Sheet */}
       {clubModalOpen && (

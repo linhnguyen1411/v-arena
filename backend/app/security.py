@@ -90,6 +90,41 @@ def create_club_view_token(club_id: int) -> str:
     )
 
 
+def create_super_admin_token(username: str) -> str:
+    return _create_token(
+        "root",
+        {
+            "username": username,
+            "role": "super_admin",
+            "exp": int(time.time() * 1000) + TOKEN_LIFETIME_MS,
+        },
+    )
+
+
+def get_super_admin_payload(request: Request) -> dict | None:
+    candidate = request.headers.get("x-super-token")
+    if not candidate:
+        auth_header = request.headers.get("authorization", "")
+        if auth_header.startswith("Bearer "):
+            candidate = auth_header[7:].strip()
+    if not candidate or not candidate.startswith("root."):
+        return None
+    payload = _decode_token("root", candidate)
+    if payload and payload.get("role") == "super_admin":
+        return payload
+    return None
+
+
+def require_super_admin(request: Request) -> dict:
+    payload = get_super_admin_payload(request)
+    if not payload:
+        raise HTTPException(
+            status_code=403,
+            detail="Chỉ Super Admin mới có quyền thực hiện thao tác này. Vui lòng đăng nhập Super Admin!",
+        )
+    return payload
+
+
 def get_admin_payload(request: Request) -> dict | None:
     candidate = request.headers.get("x-club-token")
     if not candidate:

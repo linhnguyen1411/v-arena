@@ -5,10 +5,24 @@ import { useAuth } from '../context/AuthContext.tsx';
 import { Tournament, TournamentGroup, TournamentTeam, TournamentMatch, Member } from '../types/index.ts';
 import { api } from '../services/api.ts';
 import { KnockoutBracket, KnockoutMatchDraft } from './KnockoutBracket.tsx';
+import { DateInputVn } from './DateInputVn.tsx';
 import { 
   Trophy, Medal, Plus, Calendar, Award, Sparkles, 
-  Users, CheckCircle2, ChevronRight, Edit3, Flame, X, Eye
+  Users, CheckCircle2, ChevronRight, Edit3, Flame, X, Eye, Loader2, AlertCircle
 } from 'lucide-react';
+
+type SavingAction = 'create' | 'team' | 'score' | 'podium' | 'match' | null;
+
+function formatDateVn(value?: string | null): string {
+  if (!value) return '';
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(value.trim());
+  return match ? `${match[3]}/${match[2]}/${match[1]}` : value;
+}
+
+interface ToastState {
+  type: 'success' | 'error';
+  text: string;
+}
 
 export const TournamentsView: React.FC = () => {
   const { activeClub } = useClub();
@@ -32,6 +46,17 @@ export const TournamentsView: React.FC = () => {
   const [showPodiumModal, setShowPodiumModal] = useState(false);
   const [scheduling, setScheduling] = useState(false);
   const [scheduleMessage, setScheduleMessage] = useState<string | null>(null);
+  const [savingAction, setSavingAction] = useState<SavingAction>(null);
+  const [toast, setToast] = useState<ToastState | null>(null);
+  const [createFormError, setCreateFormError] = useState<string | null>(null);
+  const [teamFormError, setTeamFormError] = useState<string | null>(null);
+  const [scoreFormError, setScoreFormError] = useState<string | null>(null);
+  const [podiumFormError, setPodiumFormError] = useState<string | null>(null);
+
+  const showToast = (type: ToastState['type'], text: string) => {
+    setToast({ type, text });
+    setTimeout(() => setToast(null), 4000);
+  };
 
   // Add Bracket / Tournament Match Form State
   const [newMatchStage, setNewMatchStage] = useState<KnockoutMatchDraft['stage']>('semi_final');
@@ -65,8 +90,8 @@ export const TournamentsView: React.FC = () => {
 
   // Match score recording modal (single game, 2 numbers)
   const [recordingMatch, setRecordingMatch] = useState<TournamentMatch | null>(null);
-  const [scoreTeam1, setScoreTeam1] = useState<number | ''>(21);
-  const [scoreTeam2, setScoreTeam2] = useState<number | ''>(18);
+  const [scoreTeam1, setScoreTeam1] = useState<number | ''>('');
+  const [scoreTeam2, setScoreTeam2] = useState<number | ''>('');
   const [matchWinnerTeamId, setMatchWinnerTeamId] = useState<number | null>(null);
 
   // Podium Form
@@ -118,15 +143,21 @@ export const TournamentsView: React.FC = () => {
 
   const handleCreateTournament = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeClub) return;
+    if (!activeClub || savingAction) return;
     if (!isClubAdmin) {
-      alert('Chỉ Admin CLB mới có quyền tạo giải đấu. Vui lòng đăng nhập Admin!');
+      setCreateFormError('Chỉ Admin CLB mới có quyền tạo giải đấu. Vui lòng đăng nhập Admin.');
+      return;
+    }
+    if (!newTourneyName.trim()) {
+      setCreateFormError('Vui lòng nhập tên giải đấu.');
       return;
     }
 
+    setSavingAction('create');
+    setCreateFormError(null);
     try {
       const created = await api.createTournament(activeClub.id, {
-        name: newTourneyName,
+        name: newTourneyName.trim(),
         description: newTourneyDesc,
         sport: newTourneySport,
         format: newTourneyFormat,
@@ -146,23 +177,32 @@ export const TournamentsView: React.FC = () => {
       setSelectedTourneyId(created.id);
       await loadDetail(created.id);
       setWizardStep(2);
+      showToast('success', 'Đã tạo giải đấu. Tiếp tục thêm đội ở bước 2.');
     } catch (err: any) {
       console.error('Failed to create tournament:', err);
-      alert(err.message || 'Không thể tạo giải đấu');
+      setCreateFormError(err.message || 'Không thể tạo giải đấu.');
+    } finally {
+      setSavingAction(null);
     }
   };
 
   const handleAddTeam = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedTourneyId || !activeClub) return;
+    if (!selectedTourneyId || !activeClub || savingAction) return;
     if (!isClubAdmin) {
-      alert('Chỉ Admin CLB mới có quyền thêm đội vào giải. Vui lòng đăng nhập Admin!');
+      setTeamFormError('Chỉ Admin CLB mới có quyền thêm đội vào giải. Vui lòng đăng nhập Admin.');
+      return;
+    }
+    if (!teamName.trim()) {
+      setTeamFormError('Vui lòng nhập tên đội hoặc cặp đấu.');
       return;
     }
 
+    setSavingAction('team');
+    setTeamFormError(null);
     try {
       await api.addTournamentTeam(selectedTourneyId, {
-        name: teamName,
+        name: teamName.trim(),
         groupId: teamGroupId ? Number(teamGroupId) : null,
         player1Id: player1Id ? Number(player1Id) : null,
         player2Id: player2Id ? Number(player2Id) : null,
@@ -174,30 +214,45 @@ export const TournamentsView: React.FC = () => {
       setPlayer2Id('');
       setScheduleMessage(null);
       await loadDetail(selectedTourneyId);
+      showToast('success', 'Đã thêm đội vào giải.');
     } catch (err: any) {
       console.error('Failed to add team:', err);
-      alert(err.message || 'Không thể thêm đội thi đấu');
+      setTeamFormError(err.message || 'Không thể thêm đội thi đấu.');
+    } finally {
+      setSavingAction(null);
     }
   };
 
   const handleUpdateMatchScore = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedTourneyId || !recordingMatch || !activeClub) return;
+    if (!selectedTourneyId || !recordingMatch || !activeClub || savingAction) return;
     if (!isClubAdmin) {
-      alert('Chỉ Admin CLB mới có quyền nhập tỉ số giải đấu. Vui lòng đăng nhập Admin!');
+      setScoreFormError('Chỉ Admin CLB mới có quyền nhập tỉ số giải đấu. Vui lòng đăng nhập Admin.');
       return;
     }
 
-    const s1 = Number(scoreTeam1) || 0;
-    const s2 = Number(scoreTeam2) || 0;
-    const autoWinner =
-      s1 > s2 ? recordingMatch.team1Id : s2 > s1 ? recordingMatch.team2Id : matchWinnerTeamId;
-
+    if (scoreTeam1 === '' || scoreTeam2 === '') {
+      setScoreFormError('Vui lòng nhập tỉ số cho cả hai bên.');
+      return;
+    }
+    const s1 = Number(scoreTeam1);
+    const s2 = Number(scoreTeam2);
+    if (!Number.isInteger(s1) || !Number.isInteger(s2) || s1 < 0 || s2 < 0) {
+      setScoreFormError('Tỉ số phải là số nguyên không âm.');
+      return;
+    }
+    if (s1 === s2) {
+      setScoreFormError('Tỉ số không hợp lệ: hai đội không thể hòa. Vui lòng nhập lại.');
+      return;
+    }
+    const autoWinner = s1 > s2 ? recordingMatch.team1Id : recordingMatch.team2Id;
     if (!autoWinner) {
-      alert('Vui lòng nhập tỉ số hợp lệ hoặc chọn đội thắng');
+      setScoreFormError('Trận đấu chưa đủ hai đội để xác định đội thắng.');
       return;
     }
 
+    setSavingAction('score');
+    setScoreFormError(null);
     try {
       await api.updateTournamentMatchScore(selectedTourneyId, recordingMatch.id, {
         score: `${s1}-${s2}`,
@@ -207,23 +262,32 @@ export const TournamentsView: React.FC = () => {
 
       setRecordingMatch(null);
       await loadDetail(selectedTourneyId);
+      showToast('success', `Đã lưu tỉ số ${s1}-${s2} và cập nhật bảng xếp hạng.`);
     } catch (err: any) {
       console.error('Failed to update match score:', err);
-      alert(err.message || 'Không thể cập nhật kết quả trận');
+      setScoreFormError(err.message || 'Không thể cập nhật kết quả trận.');
+    } finally {
+      setSavingAction(null);
     }
   };
 
   const handleSavePodium = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedTourneyId || !activeClub) return;
+    if (!selectedTourneyId || !activeClub || savingAction) return;
     if (!isClubAdmin) {
-      alert('Chỉ Admin CLB mới có quyền cập nhật bục vinh danh. Vui lòng đăng nhập Admin!');
+      setPodiumFormError('Chỉ Admin CLB mới có quyền cập nhật bục vinh danh. Vui lòng đăng nhập Admin.');
+      return;
+    }
+    if (!champName.trim()) {
+      setPodiumFormError('Vui lòng nhập tên đội vô địch (Hạng 1).');
       return;
     }
 
+    setSavingAction('podium');
+    setPodiumFormError(null);
     try {
       await api.updateTournamentPodium(selectedTourneyId, {
-        championTeam: champName,
+        championTeam: champName.trim(),
         runnerUpTeam: runnerUpName,
         thirdPlaceTeam: thirdPlaceName,
         status: 'completed',
@@ -238,9 +302,12 @@ export const TournamentsView: React.FC = () => {
       });
 
       await loadDetail(selectedTourneyId);
+      showToast('success', 'Đã lưu bục vinh danh.');
     } catch (err: any) {
       console.error('Failed to save podium:', err);
-      alert(err.message || 'Không thể lưu kết quả vinh danh');
+      setPodiumFormError(err.message || 'Không thể lưu kết quả vinh danh.');
+    } finally {
+      setSavingAction(null);
     }
   };
 
@@ -255,9 +322,43 @@ export const TournamentsView: React.FC = () => {
 
   const openRecordMatchModal = (match: TournamentMatch) => {
     setRecordingMatch(match);
-    setScoreTeam1(21);
-    setScoreTeam2(18);
-    setMatchWinnerTeamId(match.team1Id || null);
+    setScoreTeam1('');
+    setScoreTeam2('');
+    setScoreFormError(null);
+    setMatchWinnerTeamId(null);
+  };
+
+  const openPodiumModal = () => {
+    setPodiumFormError(null);
+    const detail = activeTourneyDetail;
+    if (detail) {
+      const isPlaceholder = (name?: string | null) =>
+        !name || !name.trim() || name === 'Chờ xác định';
+
+      const final = detail.matches.find(
+        (m) => m.stage === 'final' && m.status === 'completed' && m.winnerTeamId
+      );
+      if (final) {
+        const winner = detail.teams.find((t) => t.id === final.winnerTeamId);
+        const loserId = final.team1Id === final.winnerTeamId ? final.team2Id : final.team1Id;
+        const loser = detail.teams.find((t) => t.id === loserId);
+        if (winner && isPlaceholder(detail.tournament.championTeam)) {
+          setChampName(winner.name);
+        }
+        if (loser && isPlaceholder(detail.tournament.runnerUpTeam)) {
+          setRunnerUpName(loser.name);
+        }
+      }
+
+      const thirdPlace = detail.matches.find(
+        (m) => m.stage === 'third_place' && m.status === 'completed' && m.winnerTeamId
+      );
+      if (thirdPlace && isPlaceholder(detail.tournament.thirdPlaceTeam)) {
+        const bronze = detail.teams.find((t) => t.id === thirdPlace.winnerTeamId);
+        if (bronze) setThirdPlaceName(bronze.name);
+      }
+    }
+    setShowPodiumModal(true);
   };
 
   const openCreateBracketMatchModal = (draft: KnockoutMatchDraft) => {
@@ -274,7 +375,7 @@ export const TournamentsView: React.FC = () => {
 
   const handleAddTournamentMatch = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedTourneyId || !activeClub) return;
+    if (!selectedTourneyId || !activeClub || savingAction) return;
     setMatchFormError(null);
     if (!isClubAdmin) {
       setMatchFormError('Chỉ Admin CLB mới có quyền xếp cặp trận. Vui lòng đăng nhập Admin!');
@@ -290,6 +391,7 @@ export const TournamentsView: React.FC = () => {
       return;
     }
 
+    setSavingAction('match');
     try {
       await api.addTournamentMatch(
         selectedTourneyId,
@@ -306,15 +408,18 @@ export const TournamentsView: React.FC = () => {
       );
       setShowAddMatchModal(false);
       await loadDetail(selectedTourneyId);
+      showToast('success', 'Đã tạo cặp trận mới.');
     } catch (err: any) {
       setMatchFormError(err.message || 'Không thể tạo trận đấu');
+    } finally {
+      setSavingAction(null);
     }
   };
 
   const handleAutoSchedule = async () => {
     if (!selectedTourneyId || !activeClub) return;
     if (!isClubAdmin) {
-      alert('Chỉ Admin CLB mới có quyền xếp lịch thi đấu. Vui lòng đăng nhập Admin!');
+      showToast('error', 'Chỉ Admin CLB mới có quyền xếp lịch thi đấu. Vui lòng đăng nhập Admin!');
       return;
     }
     if (activeTourneyDetail && activeTourneyDetail.teams.length < 2) {
@@ -342,9 +447,12 @@ export const TournamentsView: React.FC = () => {
     const hasGroupStage = activeTourneyDetail
       ? activeTourneyDetail.tournament.format !== 'knockout'
       : true;
+    const teamCount = activeTourneyDetail?.teams.length || 0;
+    const knockoutStage = teamCount <= 2 ? 'final' : teamCount <= 4 ? 'semi_final' : 'quarter_final';
+    const knockoutLabel = teamCount <= 2 ? 'Chung Kết Vô Địch' : teamCount <= 4 ? 'Bán Kết 1' : 'Tứ Kết 1';
     openCreateBracketMatchModal({
-      stage: hasGroupStage ? 'group' : 'semi_final',
-      roundName: hasGroupStage ? 'Vòng Bảng' : 'Bán Kết 1',
+      stage: hasGroupStage ? 'group' : knockoutStage,
+      roundName: hasGroupStage ? 'Vòng Bảng' : knockoutLabel,
       orderIndex: (activeTourneyDetail?.matches.length || 0) + 1,
     });
   };
@@ -384,15 +492,22 @@ export const TournamentsView: React.FC = () => {
   const createTournamentForm = (
     <form
       onSubmit={handleCreateTournament}
+      noValidate
       className="bg-slate-900/90 rounded-2xl border border-slate-800 p-5 sm:p-6 space-y-4"
     >
+      <fieldset disabled={savingAction !== null} className="space-y-4">
+      {createFormError && (
+        <p className="text-xs font-semibold text-rose-400 flex items-start gap-1.5">
+          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+          <span>{createFormError}</span>
+        </p>
+      )}
       <div>
         <label className="text-xs font-bold text-slate-400 block mb-1">Tên Giải Đấu *</label>
         <input
           type="text"
-          required
           value={newTourneyName}
-          onChange={(e) => setNewTourneyName(e.target.value)}
+          onChange={(e) => { setNewTourneyName(e.target.value); setCreateFormError(null); }}
           placeholder="VD: Giải Cầu Lông Mở Rộng Tân Xuân 2026"
           className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
         />
@@ -467,20 +582,18 @@ export const TournamentsView: React.FC = () => {
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <div>
-          <label className="text-xs font-bold text-slate-400 block mb-1">Ngày Bắt Đầu</label>
-          <input
-            type="date"
+          <label className="text-xs font-bold text-slate-400 block mb-1">Ngày Bắt Đầu (dd/mm/yyyy)</label>
+          <DateInputVn
             value={newTourneyStartDate}
-            onChange={(e) => setNewTourneyStartDate(e.target.value)}
+            onChange={setNewTourneyStartDate}
             className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
           />
         </div>
         <div>
-          <label className="text-xs font-bold text-slate-400 block mb-1">Ngày Kết Thúc</label>
-          <input
-            type="date"
+          <label className="text-xs font-bold text-slate-400 block mb-1">Ngày Kết Thúc (dd/mm/yyyy)</label>
+          <DateInputVn
             value={newTourneyEndDate}
-            onChange={(e) => setNewTourneyEndDate(e.target.value)}
+            onChange={setNewTourneyEndDate}
             className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
           />
         </div>
@@ -520,16 +633,41 @@ export const TournamentsView: React.FC = () => {
         )}
         <button
           type="submit"
-          className="px-5 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition cursor-pointer"
+          className="px-5 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
         >
-          Tạo Giải &amp; Sang Bước 2 →
+          {savingAction === 'create' ? (
+            <>
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              Đang tạo giải...
+            </>
+          ) : (
+            <>Tạo Giải &amp; Sang Bước 2 →</>
+          )}
         </button>
       </div>
+      </fieldset>
     </form>
   );
 
   return (
     <div className="space-y-8">
+      {toast && (
+        <div
+          className={`fixed top-20 right-4 z-[60] max-w-xs p-3.5 rounded-xl border shadow-2xl flex items-start gap-2 text-xs font-semibold animate-in fade-in slide-in-from-top-2 ${
+            toast.type === 'success'
+              ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+              : 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+          }`}
+        >
+          {toast.type === 'success' ? (
+            <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+          ) : (
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+          )}
+          <span className="break-words">{toast.text}</span>
+        </div>
+      )}
+
       {/* Top Bar / Tournament Selector & Actions */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-slate-900/90 p-6 rounded-2xl border border-slate-800">
         <div>
@@ -628,8 +766,8 @@ export const TournamentsView: React.FC = () => {
                   </span>
                   {activeTourneyDetail.tournament.startDate && (
                     <span className="text-xs px-2.5 py-0.5 rounded-full bg-slate-800 text-slate-300 font-bold border border-slate-700">
-                      {activeTourneyDetail.tournament.startDate}
-                      {activeTourneyDetail.tournament.endDate ? ` → ${activeTourneyDetail.tournament.endDate}` : ''}
+                      {formatDateVn(activeTourneyDetail.tournament.startDate)}
+                      {activeTourneyDetail.tournament.endDate ? ` → ${formatDateVn(activeTourneyDetail.tournament.endDate)}` : ''}
                     </span>
                   )}
                 </div>
@@ -656,7 +794,7 @@ export const TournamentsView: React.FC = () => {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setShowPodiumModal(true)}
+                    onClick={openPodiumModal}
                     className="flex items-center gap-2 px-4 sm:px-5 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-slate-950 font-black text-xs sm:text-sm shadow-lg shadow-amber-500/20 transition cursor-pointer"
                   >
                     <Trophy className="w-4 h-4 fill-slate-950" />
@@ -798,7 +936,7 @@ export const TournamentsView: React.FC = () => {
                       [
                         'Thời gian',
                         activeTourneyDetail.tournament.startDate
-                          ? `${activeTourneyDetail.tournament.startDate}${activeTourneyDetail.tournament.endDate ? ` → ${activeTourneyDetail.tournament.endDate}` : ''}`
+                          ? `${formatDateVn(activeTourneyDetail.tournament.startDate)}${activeTourneyDetail.tournament.endDate ? ` → ${formatDateVn(activeTourneyDetail.tournament.endDate)}` : ''}`
                           : 'Chưa cập nhật',
                       ],
                       ['Cơ cấu thưởng', activeTourneyDetail.tournament.prizePool || 'Chưa cập nhật'],
@@ -834,21 +972,29 @@ export const TournamentsView: React.FC = () => {
               {isClubAdmin && (
                 <form
                   onSubmit={handleAddTeam}
+                  noValidate
                   className="bg-slate-900/90 rounded-2xl border border-slate-800 p-5 sm:p-6 space-y-4"
                 >
+                  <fieldset disabled={savingAction !== null} className="space-y-4">
                   <h3 className="text-lg font-extrabold text-white flex items-center gap-2">
                     <Users className="w-5 h-5 text-emerald-400" />
                     Thêm Đội / Cặp Đấu
                   </h3>
+
+                  {teamFormError && (
+                    <p className="text-xs font-semibold text-rose-400 flex items-start gap-1.5">
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span>{teamFormError}</span>
+                    </p>
+                  )}
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label className="text-xs font-bold text-slate-400 block mb-1">Tên Đội / Cặp Đấu *</label>
                       <input
                         type="text"
-                        required
                         value={teamName}
-                        onChange={(e) => setTeamName(e.target.value)}
+                        onChange={(e) => { setTeamName(e.target.value); setTeamFormError(null); }}
                         placeholder="VD: Cặp Song Sát Hùng - Quân"
                         className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
                       />
@@ -860,7 +1006,6 @@ export const TournamentsView: React.FC = () => {
                       <select
                         value={teamGroupId}
                         onChange={(e) => setTeamGroupId(e.target.value)}
-                        required={activeTourneyDetail.groups.length > 0}
                         className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
                       >
                         <option value="">-- Chưa xếp bảng --</option>
@@ -905,11 +1050,19 @@ export const TournamentsView: React.FC = () => {
                   <div className="flex justify-end">
                     <button
                       type="submit"
-                      className="px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition cursor-pointer"
+                      className="px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
                     >
-                      + Thêm Đội Vào Bảng
+                      {savingAction === 'team' ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          Đang thêm...
+                        </>
+                      ) : (
+                        '+ Thêm Đội Vào Bảng'
+                      )}
                     </button>
                   </div>
+                  </fieldset>
                 </form>
               )}
 
@@ -1044,10 +1197,16 @@ export const TournamentsView: React.FC = () => {
 
           {/* Group Stages & Standings Tables */}
           <div className="space-y-6">
-            <h3 className="text-xl font-extrabold text-white flex items-center gap-2">
-              <Users className="w-5 h-5 text-emerald-400" />
-              Bảng Xếp Hạng Các Bảng Đấu (Group Stage Standings)
-            </h3>
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+              <h3 className="text-xl font-extrabold text-white flex items-center gap-2">
+                <Users className="w-5 h-5 text-emerald-400" />
+                Bảng Xếp Hạng Các Bảng Đấu (Group Stage Standings)
+              </h3>
+              <span className="inline-flex items-center gap-1.5 self-start sm:self-auto px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-[11px] font-semibold text-slate-300">
+                <Trophy className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                Thắng 3 điểm — Thua 1 điểm — Chỉ tính trận vòng bảng
+              </span>
+            </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
               {activeTourneyDetail.groups.map((group) => {
@@ -1221,7 +1380,14 @@ export const TournamentsView: React.FC = () => {
               Cập Nhật Tỉ Số Trận Đấu
             </h3>
 
-            <form onSubmit={handleUpdateMatchScore} className="space-y-4">
+            <form onSubmit={handleUpdateMatchScore} noValidate className="space-y-4">
+              <fieldset disabled={savingAction !== null} className="space-y-4">
+              {scoreFormError && (
+                <p className="text-xs font-semibold text-rose-400 flex items-start gap-1.5">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{scoreFormError}</span>
+                </p>
+              )}
               <div>
                 <label className="text-xs font-bold text-slate-400 block mb-1">Chọn Đội Thắng</label>
                 <div className="grid grid-cols-2 gap-3">
@@ -1257,13 +1423,13 @@ export const TournamentsView: React.FC = () => {
                 <div className="grid grid-cols-5 items-center gap-2">
                   <input
                     type="number"
-                    min={0}
-                    max={99}
-                    required
+                    inputMode="numeric"
                     value={scoreTeam1}
+                    placeholder="21"
                     onChange={(e) => {
                       const val = e.target.value === '' ? '' : Number(e.target.value);
                       setScoreTeam1(val);
+                      setScoreFormError(null);
                       if (val !== '' && scoreTeam2 !== '') {
                         if (val > scoreTeam2) setMatchWinnerTeamId(recordingMatch.team1Id || null);
                         else if (scoreTeam2 > val) setMatchWinnerTeamId(recordingMatch.team2Id || null);
@@ -1274,13 +1440,13 @@ export const TournamentsView: React.FC = () => {
                   <span className="text-center font-black text-slate-500">-</span>
                   <input
                     type="number"
-                    min={0}
-                    max={99}
-                    required
+                    inputMode="numeric"
                     value={scoreTeam2}
+                    placeholder="18"
                     onChange={(e) => {
                       const val = e.target.value === '' ? '' : Number(e.target.value);
                       setScoreTeam2(val);
+                      setScoreFormError(null);
                       if (scoreTeam1 !== '' && val !== '') {
                         if (scoreTeam1 > val) setMatchWinnerTeamId(recordingMatch.team1Id || null);
                         else if (val > scoreTeam1) setMatchWinnerTeamId(recordingMatch.team2Id || null);
@@ -1294,18 +1460,26 @@ export const TournamentsView: React.FC = () => {
               <div className="flex items-center justify-end gap-3 pt-2">
                 <button
                   type="button"
-                  onClick={() => setRecordingMatch(null)}
+                  onClick={() => { setRecordingMatch(null); setScoreFormError(null); }}
                   className="px-4 py-2 rounded-lg bg-slate-800 text-slate-300 text-xs font-bold hover:bg-slate-700 cursor-pointer"
                 >
                   Hủy
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition cursor-pointer"
+                  className="px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
                 >
-                  Cập Nhật Bảng Xếp Hạng
+                  {savingAction === 'score' ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      Đang lưu...
+                    </>
+                  ) : (
+                    'Cập Nhật Bảng Xếp Hạng'
+                  )}
                 </button>
               </div>
+              </fieldset>
             </form>
           </div>
         </div>
@@ -1320,13 +1494,20 @@ export const TournamentsView: React.FC = () => {
               Thiết Lập Bục Vinh Danh Vô Địch
             </h3>
 
-            <form onSubmit={handleSavePodium} className="space-y-4">
+            <form onSubmit={handleSavePodium} noValidate className="space-y-4">
+              <fieldset disabled={savingAction !== null} className="space-y-4">
+              {podiumFormError && (
+                <p className="text-xs font-semibold text-rose-400 flex items-start gap-1.5">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{podiumFormError}</span>
+                </p>
+              )}
               <div>
                 <label className="text-xs font-bold text-amber-300 block mb-1">🥇 Đội Vô Địch (Hạng 1)</label>
                 <input
                   type="text"
                   value={champName}
-                  onChange={(e) => setChampName(e.target.value)}
+                  onChange={(e) => { setChampName(e.target.value); setPodiumFormError(null); }}
                   placeholder="VD: Cặp Hùng & Quân"
                   className="w-full bg-slate-800 border border-amber-500/50 rounded-lg px-3 py-2 text-sm text-amber-300 font-bold focus:outline-none"
                 />
@@ -1357,18 +1538,26 @@ export const TournamentsView: React.FC = () => {
               <div className="flex items-center justify-end gap-3 pt-3">
                 <button
                   type="button"
-                  onClick={() => setShowPodiumModal(false)}
+                  onClick={() => { setShowPodiumModal(false); setPodiumFormError(null); }}
                   className="px-4 py-2 rounded-lg bg-slate-800 text-slate-300 text-xs font-bold hover:bg-slate-700 cursor-pointer"
                 >
                   Hủy
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 rounded-lg bg-gradient-to-r from-amber-500 to-yellow-500 text-slate-950 text-xs font-black transition cursor-pointer"
+                  className="px-5 py-2 rounded-lg bg-gradient-to-r from-amber-500 to-yellow-500 text-slate-950 text-xs font-black transition cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
                 >
-                  Vinh Danh & Bắn Pháo Hoa 🎉
+                  {savingAction === 'podium' ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      Đang lưu...
+                    </>
+                  ) : (
+                    <>Vinh Danh &amp; Bắn Pháo Hoa 🎉</>
+                  )}
                 </button>
               </div>
+              </fieldset>
             </form>
           </div>
         </div>
@@ -1398,7 +1587,8 @@ export const TournamentsView: React.FC = () => {
               </div>
             )}
 
-            <form onSubmit={handleAddTournamentMatch} className="space-y-4">
+            <form onSubmit={handleAddTournamentMatch} noValidate className="space-y-4">
+              <fieldset disabled={savingAction !== null} className="space-y-4">
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="text-xs font-bold text-slate-400 block mb-1">Vòng Đấu</label>
@@ -1419,7 +1609,6 @@ export const TournamentsView: React.FC = () => {
                   <label className="text-xs font-bold text-slate-400 block mb-1">Tên Trận Hiển Thị</label>
                   <input
                     type="text"
-                    required
                     value={newMatchRoundName}
                     onChange={(e) => setNewMatchRoundName(e.target.value)}
                     placeholder="VD: Bán Kết 1"
@@ -1448,7 +1637,6 @@ export const TournamentsView: React.FC = () => {
                 <div>
                   <label className="text-xs font-bold text-slate-400 block mb-1">Đội / Cặp 1</label>
                   <select
-                    required
                     value={newMatchTeam1Id}
                     onChange={(e) => setNewMatchTeam1Id(e.target.value)}
                     className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-white focus:outline-none focus:border-emerald-500"
@@ -1463,7 +1651,6 @@ export const TournamentsView: React.FC = () => {
                 <div>
                   <label className="text-xs font-bold text-slate-400 block mb-1">Đội / Cặp 2</label>
                   <select
-                    required
                     value={newMatchTeam2Id}
                     onChange={(e) => setNewMatchTeam2Id(e.target.value)}
                     className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-white focus:outline-none focus:border-emerald-500"
@@ -1497,11 +1684,19 @@ export const TournamentsView: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition cursor-pointer"
+                  className="px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
                 >
-                  Lưu Cặp Đấu
+                  {savingAction === 'match' ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      Đang lưu...
+                    </>
+                  ) : (
+                    'Lưu Cặp Đấu'
+                  )}
                 </button>
               </div>
+              </fieldset>
             </form>
           </div>
         </div>

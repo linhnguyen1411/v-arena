@@ -9,6 +9,7 @@ import {
   ArrowRight,
   Award,
   CalendarCheck2,
+  CheckCircle2,
   ChevronRight,
   Eye,
   EyeOff,
@@ -43,6 +44,7 @@ interface HomepageProps {
 const NAV_LINKS = [
   { id: 'sports', label: 'Môn Thể Thao' },
   { id: 'features', label: 'Tính Năng CLB' },
+  { id: 'pricing', label: 'Bảng Giá' },
   { id: 'proposals', label: 'Đề Xuất Nâng Cao' },
   { id: 'regions', label: 'CLB Khu Vực' },
 ] as const;
@@ -613,6 +615,90 @@ export const Homepage: React.FC<HomepageProps> = ({ onOpenNewClubModal }) => {
           </div>
         </section>
 
+        <section id="pricing" className="py-14 sm:py-20 border-b border-slate-800/70 bg-slate-950">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
+            <div className="max-w-2xl space-y-2">
+              <p className="text-xs font-bold uppercase tracking-[0.2em] text-emerald-400">
+                Chi Phí Sử Dụng
+              </p>
+              <h2 className="font-display text-3xl sm:text-5xl font-extrabold uppercase tracking-tight text-white">
+                Miễn Phí Cho CLB Phong Trào
+              </h2>
+              <p className="text-sm text-slate-400">
+                Toàn bộ tính năng vận hành cốt lõi đang mở miễn phí. Chỉ liên hệ khi bạn cần triển khai riêng cho tổ chức hoặc nhiều CLB.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+              <div className="rounded-xl border-2 border-emerald-500/60 bg-slate-900/70 p-5 sm:p-7 flex flex-col gap-4 relative">
+                <span className="absolute top-4 right-4 text-[10px] font-black uppercase tracking-wider bg-emerald-500 text-slate-950 px-2 py-1 rounded-full">
+                  Đang áp dụng
+                </span>
+                <div className="space-y-1">
+                  <h3 className="text-lg font-extrabold text-white">Gói CLB Phong Trào</h3>
+                  <div className="flex items-baseline gap-1.5">
+                    <span className="font-display text-3xl sm:text-4xl font-extrabold text-emerald-400">Miễn phí</span>
+                    <span className="text-xs font-semibold text-slate-400">/ trọn đời</span>
+                  </div>
+                  <p className="text-xs text-slate-400">Dành cho hội nhóm chơi cố định, CLB nội bộ, giải hội thao cuối tuần.</p>
+                </div>
+                <ul className="space-y-2 text-xs sm:text-sm text-slate-300">
+                  {[
+                    'Tạo không gian CLB riêng với mật khẩu xem cho thành viên',
+                    'Ghi trận đơn 1-1 / đôi 2-2 và tự động chốt quỹ thua',
+                    'Sổ quỹ thu chi, báo cáo tuần / tháng / quý / năm',
+                    'Bảng vinh danh, quản lý thành viên và giải đấu chia bảng',
+                  ].map((line) => (
+                    <li key={line} className="flex items-start gap-2">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                      <span>{line}</span>
+                    </li>
+                  ))}
+                </ul>
+                <button
+                  type="button"
+                  onClick={onOpenNewClubModal}
+                  className="mt-auto w-full py-2.5 px-4 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs sm:text-sm font-black transition cursor-pointer"
+                >
+                  Tạo CLB Miễn Phí Ngay
+                </button>
+              </div>
+
+              <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-5 sm:p-7 flex flex-col gap-4">
+                <div className="space-y-1">
+                  <h3 className="text-lg font-extrabold text-white">Gói Tổ Chức / Doanh Nghiệp</h3>
+                  <div className="flex items-baseline gap-1.5">
+                    <span className="font-display text-3xl sm:text-4xl font-extrabold text-orange-400">Liên hệ</span>
+                    <span className="text-xs font-semibold text-slate-400">/ báo giá riêng</span>
+                  </div>
+                  <p className="text-xs text-slate-400">Dành cho liên đoàn, trung tâm thể thao, chuỗi CLB hoặc đơn vị tổ chức giải.</p>
+                </div>
+                <ul className="space-y-2 text-xs sm:text-sm text-slate-300">
+                  {[
+                    'Quản lý nhiều CLB dưới một tài khoản quản trị',
+                    'Tên miền riêng và giao diện theo nhận diện thương hiệu',
+                    'Hỗ trợ thiết lập dữ liệu ban đầu và đào tạo vận hành',
+                    'Ưu tiên bổ sung tính năng theo quy trình tổ chức giải',
+                  ].map((line) => (
+                    <li key={line} className="flex items-start gap-2">
+                      <CheckCircle2 className="w-4 h-4 text-orange-400 shrink-0 mt-0.5" />
+                      <span>{line}</span>
+                    </li>
+                  ))}
+                </ul>
+                <a
+                  href="https://zukatek.com/#contact"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="mt-auto w-full py-2.5 px-4 rounded-lg border border-orange-500/60 text-orange-300 hover:bg-orange-500/10 text-xs sm:text-sm font-black text-center transition"
+                >
+                  Liên Hệ Tư Vấn
+                </a>
+              </div>
+            </div>
+          </div>
+        </section>
+
         <section id="proposals" className="py-14 sm:py-24 border-b border-slate-800/70 bg-slate-950">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-center">
@@ -931,7 +1017,7 @@ export const Homepage: React.FC<HomepageProps> = ({ onOpenNewClubModal }) => {
                   </div>
                 )}
 
-                <form onSubmit={handleAdminLogin} className="space-y-3.5">
+                <form onSubmit={handleAdminLogin} noValidate className="space-y-3.5">
                   <div>
                     <label className="text-xs font-bold text-slate-300 flex items-center gap-1.5 mb-1.5">
                       <User className="w-3.5 h-3.5 text-slate-400" />
@@ -939,7 +1025,6 @@ export const Homepage: React.FC<HomepageProps> = ({ onOpenNewClubModal }) => {
                     </label>
                     <input
                       type="text"
-                      required
                       autoFocus
                       autoComplete="username"
                       value={loginUsername}
@@ -957,7 +1042,6 @@ export const Homepage: React.FC<HomepageProps> = ({ onOpenNewClubModal }) => {
                     <div className="relative">
                       <input
                         type={showLoginPass ? 'text' : 'password'}
-                        required
                         autoComplete="current-password"
                         value={loginPassword}
                         onChange={(e) => setLoginPassword(e.target.value)}

@@ -14,6 +14,7 @@ import { BirthdayBanner } from './components/BirthdayBanner.tsx';
 import { NewClubModal } from './components/NewClubModal.tsx';
 import { ClubAdminLoginModal } from './components/ClubAdminLoginModal.tsx';
 import { ClubViewGateModal } from './components/ClubViewGateModal.tsx';
+import { SuperAdminView } from './components/SuperAdminView.tsx';
 import { api } from './services/api.ts';
 import { decodeClubJoinKey } from './lib/qr-join.ts';
 import { Home, Lock, PlusCircle } from 'lucide-react';
@@ -26,6 +27,15 @@ function AppContent() {
   const [isAdminLoginModalOpen, setIsAdminLoginModalOpen] = useState(false);
   const [dismissedGateClubId, setDismissedGateClubId] = useState<number | null>(null);
   const [qrJoinError, setQrJoinError] = useState<string | null>(null);
+  const [pathname, setPathname] = useState<string>(() => window.location.pathname);
+
+  const isSuperAdminRoute = pathname.replace(/\/+$/, '') === '/super-admin';
+
+  useEffect(() => {
+    const handlePopState = () => setPathname(window.location.pathname);
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
 
   const isClubUnlocked = !activeClub || hasViewAccessToClub(activeClub.id);
   const isClubAdmin = activeClub ? isAdminOfClub(activeClub.id) : false;
@@ -80,6 +90,10 @@ function AppContent() {
         setQrJoinError('Mã QR đã hết hiệu lực hoặc mật khẩu CLB đã thay đổi. Vui lòng nhập mật khẩu mới.');
       });
   }, [loading, activeClub?.id]);
+
+  if (isSuperAdminRoute) {
+    return <SuperAdminView />;
+  }
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans selection:bg-emerald-500 selection:text-slate-950 relative">

@@ -6,6 +6,7 @@ from ..database import get_db
 from ..models import Club, Member
 from ..schemas import MemberCreate, MemberOut, MemberUpdate
 from ..security import require_club_admin
+from ..services import recompute_member_stats
 
 router = APIRouter(prefix="/clubs/{club_id}/members", tags=["members"])
 
@@ -17,6 +18,8 @@ def _ensure_club(db: Session, club_id: int) -> None:
 
 @router.get("", response_model=list[MemberOut])
 def list_members(club_id: int, db: Session = Depends(get_db)):
+    _ensure_club(db, club_id)
+    recompute_member_stats(db, club_id)
     return db.scalars(
         select(Member)
         .where(Member.club_id == club_id)

@@ -16,7 +16,7 @@ from ..schemas import (
     TournamentTeamOut,
 )
 from ..security import require_club_admin, vietnam_today
-from ..services import recompute_tournament_team_stats
+from ..services import recompute_member_stats, recompute_tournament_team_stats
 from ..tournament_scheduler import auto_generate_tournament_matches
 
 router = APIRouter(tags=["tournaments"])
@@ -228,7 +228,9 @@ def update_tournament_match_score(
     match.winner_team_id = payload.winner_team_id
     match.status = "completed"
 
+    tournament = _get_tournament(db, tournament_id)
     recompute_tournament_team_stats(db, tournament_id)
+    recompute_member_stats(db, tournament.club_id)
     db.commit()
     db.refresh(match)
     return match

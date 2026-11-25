@@ -4,8 +4,10 @@ import { useAuth } from '../context/AuthContext.tsx';
 import { api } from '../services/api.ts';
 import { 
   Settings, Building2, ShieldCheck, DollarSign, 
-  Save, Plus, CheckCircle2, Lock, Copy, Check, Link2, Phone, AlertCircle
+  Save, Plus, CheckCircle2, Lock, Copy, Check, Link2, Phone, AlertCircle, QrCode,
+  Eye, EyeOff, Loader2
 } from 'lucide-react';
+import { ClubQrShareModal } from './ClubQrShareModal.tsx';
 
 interface AdminCMSViewProps {
   onOpenNewClubModal: () => void;
@@ -27,10 +29,12 @@ export const AdminCMSView: React.FC<AdminCMSViewProps> = ({
   const [location, setLocation] = useState('');
   const [defaultFee, setDefaultFee] = useState(20000);
   const [newViewPassword, setNewViewPassword] = useState('');
+  const [showViewPassword, setShowViewPassword] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedSuccess, setSavedSuccess] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [copiedSlug, setCopiedSlug] = useState(false);
+  const [qrOpen, setQrOpen] = useState(false);
 
   useEffect(() => {
     if (activeClub) {
@@ -56,6 +60,13 @@ export const AdminCMSView: React.FC<AdminCMSViewProps> = ({
 
     setSaveError(null);
     setSavedSuccess(false);
+
+    if (!name.trim()) {
+      setSaveError('Tên Câu Lạc Bộ không được để trống.');
+      return;
+    }
+
+    if (saving) return;
 
     try {
       setSaving(true);
@@ -164,6 +175,40 @@ export const AdminCMSView: React.FC<AdminCMSViewProps> = ({
         )}
       </div>
 
+      {activeClub && (
+        <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center shrink-0">
+              <QrCode className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-sm font-bold text-white">Mã QR mời thành viên</div>
+              <div className="text-xs text-slate-400">
+                Mở mã QR hoặc chia sẻ link <span className="font-mono text-emerald-400">/{activeClub.slug}</span> để thành viên quét vào xem CLB tại sân.
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0 self-start sm:self-auto">
+            <button
+              type="button"
+              onClick={handleCopyClubLink}
+              className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
+            >
+              {copiedSlug ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+              {copiedSlug ? 'Đã chép' : 'Sao chép link'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setQrOpen(true)}
+              className="px-3 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black flex items-center gap-1.5 transition cursor-pointer"
+            >
+              <QrCode className="w-4 h-4" />
+              Mở QR & Chia sẻ
+            </button>
+          </div>
+        </div>
+      )}
+
       {savedSuccess && (
         <div className="p-4 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 flex items-center gap-3 animate-in fade-in">
           <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
@@ -202,7 +247,8 @@ export const AdminCMSView: React.FC<AdminCMSViewProps> = ({
             )}
           </div>
 
-          <form onSubmit={handleSaveSettings} className="space-y-4">
+          <form onSubmit={handleSaveSettings} noValidate className="space-y-4">
+            <fieldset disabled={saving} className="space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <label className="text-xs font-bold text-slate-400 block mb-1">
@@ -210,7 +256,6 @@ export const AdminCMSView: React.FC<AdminCMSViewProps> = ({
                 </label>
                 <input
                   type="text"
-                  required
                   disabled={!isClubAdmin}
                   value={name}
                   onChange={(e) => setName(e.target.value)}
@@ -268,18 +313,28 @@ export const AdminCMSView: React.FC<AdminCMSViewProps> = ({
                   <Lock className="w-3.5 h-3.5 text-amber-400" />
                   Đổi Mật Khẩu Xem CLB (Cho user vào /{activeClub?.slug})
                 </label>
-                <input
-                  type="text"
-                  name="clubViewPass"
-                  autoComplete="off"
-                  value={newViewPassword}
-                  onChange={(e) => {
-                    setNewViewPassword(e.target.value);
-                    if (saveError) setSaveError(null);
-                  }}
-                  placeholder="Để trống nếu giữ nguyên mật khẩu hiện tại"
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500"
-                />
+                <div className="relative">
+                  <input
+                    type={showViewPassword ? 'text' : 'password'}
+                    name="clubViewPass"
+                    autoComplete="new-password"
+                    value={newViewPassword}
+                    onChange={(e) => {
+                      setNewViewPassword(e.target.value);
+                      if (saveError) setSaveError(null);
+                    }}
+                    placeholder="Để trống nếu giữ nguyên mật khẩu hiện tại"
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl pl-3.5 pr-11 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowViewPassword((v) => !v)}
+                    aria-label={showViewPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-white rounded-lg transition cursor-pointer"
+                  >
+                    {showViewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
                 <p className="text-[11px] text-slate-500 mt-1">
                   Mật khẩu dành cho thành viên xem trang CLB — bắt buộc phải khác với mật khẩu Admin.
                 </p>
@@ -326,7 +381,7 @@ export const AdminCMSView: React.FC<AdminCMSViewProps> = ({
                 disabled={saving}
                 className="py-3 px-6 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-sm shadow-md shadow-emerald-500/20 transition flex items-center gap-2 cursor-pointer disabled:opacity-50"
               >
-                <Save className="w-4 h-4" />
+                {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
                 {saving ? 'Đang lưu...' : 'Lưu Thay Đổi Cài Đặt'}
               </button>
             ) : (
@@ -339,6 +394,7 @@ export const AdminCMSView: React.FC<AdminCMSViewProps> = ({
                 Đăng nhập Admin để chỉnh sửa thông tin CLB
               </button>
             )}
+            </fieldset>
           </form>
         </div>
 
@@ -379,6 +435,10 @@ export const AdminCMSView: React.FC<AdminCMSViewProps> = ({
         </div>
 
       </div>
+
+      {activeClub && (
+        <ClubQrShareModal club={activeClub} isOpen={qrOpen} onClose={() => setQrOpen(false)} />
+      )}
     </div>
   );
 };

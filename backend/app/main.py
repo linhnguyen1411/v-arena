@@ -6,11 +6,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func, inspect, select, text
+from sqlalchemy.exc import IntegrityError
 
-from .config import AUTO_SEED, FRONTEND_DIST
+from .config import AUTO_SEED, FRONTEND_DIST, SUPER_ADMIN_PASSWORD, SUPER_ADMIN_USERNAME
 from .database import Base, SessionLocal, engine
-from .models import Club
-from .routers import auth, clubs, finances, matches, members, tournaments
+from .models import Club, SuperAdmin
+from .routers import auth, clubs, finances, matches, members, super_admin, tournaments
+from .security import hash_password
 
 
 def _run_light_migrations() -> None:
@@ -32,10 +34,27 @@ def _run_light_migrations() -> None:
                 conn.execute(text(f"DROP TABLE {legacy}"))
 
 
+def _ensure_super_admin() -> None:
+    username = (SUPER_ADMIN_USERNAME or "").strip()
+    password = SUPER_ADMIN_PASSWORD or ""
+    if not username or not password:
+        return
+    with SessionLocal() as db:
+        if db.scalar(select(func.count(SuperAdmin.id))) > 0:
+            return
+        db.add(SuperAdmin(username=username, password_hash=hash_password(password)))
+        try:
+            db.commit()
+        except IntegrityError:
+            # Another worker already seeded the first super admin.
+            db.rollback()
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     Base.metadata.create_all(bind=engine)
     _run_light_migrations()
+    _ensure_super_admin()
     if AUTO_SEED:
         with SessionLocal() as db:
             if db.scalar(select(func.count(Club.id))) == 0:
@@ -81,6 +100,7 @@ app.include_router(members.router, prefix="/api")
 app.include_router(matches.router, prefix="/api")
 app.include_router(finances.router, prefix="/api")
 app.include_router(tournaments.router, prefix="/api")
+app.include_router(super_admin.router, prefix="/api")
 
 
 if FRONTEND_DIST.exists():

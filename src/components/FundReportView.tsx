@@ -5,8 +5,10 @@ import { FundReport } from '../types/index.ts';
 import { api } from '../services/api.ts';
 import { 
   CircleDollarSign, TrendingUp, TrendingDown, Wallet, Calendar, 
-  Plus, Trash2, Award, ShieldAlert, Coins, Filter, ChevronLeft, ChevronRight
+  Plus, Trash2, Award, ShieldAlert, Coins, Filter, ChevronLeft, ChevronRight,
+  Loader2, AlertCircle, CheckCircle2
 } from 'lucide-react';
+import { DateInputVn } from './DateInputVn.tsx';
 
 type PeriodMode = 'all' | 'weekly' | 'monthly' | 'quarterly' | 'yearly';
 type CategoryFilter = 'all' | 'income' | 'expense';
@@ -108,11 +110,29 @@ export const FundReportView: React.FC = () => {
   const [showAddTxModal, setShowAddTxModal] = useState(false);
 
   // New Transaction Form State
-  const [txCategory, setTxCategory] = useState<'income' | 'expense'>('expense');
-  const [txType, setTxType] = useState('expense_court');
-  const [txAmount, setTxAmount] = useState<number>(300000);
+  const [txCategory, setTxCategory] = useState<'income' | 'expense' | ''>('');
+  const [txType, setTxType] = useState('');
+  const [txAmount, setTxAmount] = useState<number | ''>('');
   const [txDesc, setTxDesc] = useState('');
   const [txDate, setTxDate] = useState(getVietnamTodayString());
+  const [txFormError, setTxFormError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [toast, setToast] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  const showToast = (type: 'success' | 'error', text: string) => {
+    setToast({ type, text });
+    setTimeout(() => setToast(null), 4000);
+  };
+
+  const openAddTxModal = () => {
+    setTxCategory('');
+    setTxType('');
+    setTxAmount('');
+    setTxDesc('');
+    setTxDate(getVietnamTodayString());
+    setTxFormError(null);
+    setShowAddTxModal(true);
+  };
 
   useEffect(() => {
     if (activeClub) {
@@ -139,28 +159,53 @@ export const FundReportView: React.FC = () => {
 
   const handleAddTransaction = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeClub) return;
+    if (!activeClub || submitting) return;
     if (!isClubAdmin) {
-      alert('Chỉ Admin CLB mới có quyền thêm bút toán quỹ. Vui lòng đăng nhập Admin!');
+      setTxFormError('Chỉ Admin CLB mới có quyền thêm bút toán quỹ. Vui lòng đăng nhập Admin.');
+      return;
+    }
+    if (!txCategory) {
+      setTxFormError('Vui lòng chọn loại Thu hoặc Chi.');
+      return;
+    }
+    if (!txType) {
+      setTxFormError('Vui lòng chọn nhóm thu/chi.');
+      return;
+    }
+    const amount = txAmount === '' ? Number.NaN : Number(txAmount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      setTxFormError('Số tiền phải lớn hơn 0.');
+      return;
+    }
+    if (!txDesc.trim()) {
+      setTxFormError('Vui lòng nhập mô tả chi tiết.');
+      return;
+    }
+    if (!txDate) {
+      setTxFormError('Vui lòng nhập ngày giao dịch hợp lệ theo dạng dd/mm/yyyy.');
       return;
     }
 
+    setSubmitting(true);
+    setTxFormError(null);
     try {
       await api.createTransaction(activeClub.id, {
         category: txCategory,
         type: txType,
-        amount: txAmount,
-        description: txDesc,
+        amount,
+        description: txDesc.trim(),
         date: txDate,
         recordedBy: activeClub.adminUsername || 'Admin CLB',
       }, getAuthTokenForClub(activeClub.id));
 
       setShowAddTxModal(false);
-      setTxDesc('');
+      showToast('success', 'Đã lưu bút toán vào sổ quỹ.');
       await loadReport(activeClub.id);
     } catch (err: any) {
       console.error('Failed to add transaction:', err);
-      alert(err.message || 'Chỉ Admin mới có quyền thêm giao dịch');
+      setTxFormError(err.message || 'Không thể thêm giao dịch.');
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -170,10 +215,11 @@ export const FundReportView: React.FC = () => {
 
     try {
       await api.deleteTransaction(activeClub.id, txId, getAuthTokenForClub(activeClub.id));
+      showToast('success', 'Đã xóa bút toán.');
       await loadReport(activeClub.id);
     } catch (err: any) {
       console.error('Failed to delete transaction:', err);
-      alert(err.message || 'Chỉ Admin mới có quyền xóa giao dịch');
+      showToast('error', err.message || 'Không thể xóa giao dịch.');
     }
   };
 
@@ -311,6 +357,23 @@ export const FundReportView: React.FC = () => {
 
   return (
     <div className="space-y-6">
+      {toast && (
+        <div
+          className={`fixed top-20 right-4 z-[60] max-w-xs p-3.5 rounded-xl border shadow-2xl flex items-start gap-2 text-xs font-semibold animate-in fade-in slide-in-from-top-2 ${
+            toast.type === 'success'
+              ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+              : 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+          }`}
+        >
+          {toast.type === 'success' ? (
+            <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+          ) : (
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+          )}
+          <span className="break-words">{toast.text}</span>
+        </div>
+      )}
+
       {/* Top Banner & Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-slate-900 p-4 sm:p-6 rounded-2xl border border-slate-800">
         <div>
@@ -330,7 +393,7 @@ export const FundReportView: React.FC = () => {
         {isClubAdmin && (
           <button
             type="button"
-            onClick={() => setShowAddTxModal(true)}
+            onClick={openAddTxModal}
             className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs sm:text-sm shadow-md shadow-emerald-600/20 transition cursor-pointer self-start sm:self-auto"
           >
             <Plus className="w-4 h-4" />
@@ -947,13 +1010,22 @@ export const FundReportView: React.FC = () => {
               Thêm Khoản Thu / Chi Mới
             </h3>
 
-            <form onSubmit={handleAddTransaction} className="space-y-4">
+            <form onSubmit={handleAddTransaction} noValidate className="space-y-4">
+              <fieldset disabled={submitting} className="space-y-4">
+              {txFormError && (
+                <p className="text-xs font-semibold text-rose-400 flex items-start gap-1.5">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{txFormError}</span>
+                </p>
+              )}
+
               <div className="grid grid-cols-2 gap-3">
                 <button
                   type="button"
                   onClick={() => {
                     setTxCategory('income');
                     setTxType('income_membership');
+                    setTxFormError(null);
                   }}
                   className={`py-2 px-3 rounded-xl font-bold text-xs border transition cursor-pointer ${
                     txCategory === 'income'
@@ -968,6 +1040,7 @@ export const FundReportView: React.FC = () => {
                   onClick={() => {
                     setTxCategory('expense');
                     setTxType('expense_court');
+                    setTxFormError(null);
                   }}
                   className={`py-2 px-3 rounded-xl font-bold text-xs border transition cursor-pointer ${
                     txCategory === 'expense'
@@ -983,16 +1056,17 @@ export const FundReportView: React.FC = () => {
                 <label className="text-xs font-bold text-slate-400 block mb-1">Loại Thu/Chi</label>
                 <select
                   value={txType}
-                  onChange={(e) => setTxType(e.target.value)}
+                  onChange={(e) => { setTxType(e.target.value); setTxFormError(null); }}
                   className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
                 >
+                  {txCategory === '' && <option value="">-- Chọn loại Thu hoặc Chi --</option>}
                   {txCategory === 'income' ? (
                     <>
                       <option value="income_match_loss">Thu tiền phạt thua trận</option>
                       <option value="income_membership">Thu quỹ hội phí định kỳ</option>
                       <option value="income_sponsor">Tiền tài trợ / Ủng hộ</option>
                     </>
-                  ) : (
+                  ) : txCategory === 'expense' ? (
                     <>
                       <option value="expense_court">Tiền thuê sân cầu lông</option>
                       <option value="expense_shuttlecock">Mua ống cầu Yonex / Ba Sao</option>
@@ -1000,7 +1074,7 @@ export const FundReportView: React.FC = () => {
                       <option value="expense_prize">Giải thưởng / Cúp / Huy chương</option>
                       <option value="expense_other">Chi khác (Ăn uống, giao lưu)</option>
                     </>
-                  )}
+                  ) : null}
                 </select>
               </div>
 
@@ -1008,11 +1082,15 @@ export const FundReportView: React.FC = () => {
                 <label className="text-xs font-bold text-slate-400 block mb-1">Số Tiền (VNĐ)</label>
                 <input
                   type="number"
-                  step={10000}
-                  required
+                  inputMode="numeric"
                   value={txAmount}
-                  onChange={(e) => setTxAmount(Number(e.target.value))}
-                  className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 font-mono text-sm text-white focus:outline-none focus:border-emerald-500"
+                  placeholder="VD: 300000"
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    setTxAmount(raw === '' ? '' : Number(raw));
+                    setTxFormError(null);
+                  }}
+                  className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 font-mono text-sm text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500"
                 />
               </div>
 
@@ -1020,20 +1098,18 @@ export const FundReportView: React.FC = () => {
                 <label className="text-xs font-bold text-slate-400 block mb-1">Mô tả chi tiết</label>
                 <input
                   type="text"
-                  required
                   value={txDesc}
-                  onChange={(e) => setTxDesc(e.target.value)}
+                  onChange={(e) => { setTxDesc(e.target.value); setTxFormError(null); }}
                   placeholder="VD: Tiền thuê sân Kỳ Hòa 3 giờ x 150k"
-                  className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
+                  className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500"
                 />
               </div>
 
               <div>
-                <label className="text-xs font-bold text-slate-400 block mb-1">Ngày giao dịch</label>
-                <input
-                  type="date"
+                <label className="text-xs font-bold text-slate-400 block mb-1">Ngày giao dịch (dd/mm/yyyy)</label>
+                <DateInputVn
                   value={txDate}
-                  onChange={(e) => setTxDate(e.target.value)}
+                  onChange={(iso) => { setTxDate(iso); setTxFormError(null); }}
                   className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
                 />
               </div>
@@ -1048,11 +1124,19 @@ export const FundReportView: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition cursor-pointer"
+                  className="px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
                 >
-                  Lưu Bút Toán
+                  {submitting ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      Đang lưu...
+                    </>
+                  ) : (
+                    'Lưu Bút Toán'
+                  )}
                 </button>
               </div>
+              </fieldset>
             </form>
           </div>
         </div>

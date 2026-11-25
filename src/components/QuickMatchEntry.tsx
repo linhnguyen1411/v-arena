@@ -6,7 +6,7 @@ import { Member, Match } from '../types/index.ts';
 import { api } from '../services/api.ts';
 import { 
   Zap, Trophy, CheckCircle2, Trash2, Flame, 
-  Search, X, User, RefreshCw, Lock
+  Search, X, User, RefreshCw, Lock, AlertCircle
 } from 'lucide-react';
 
 interface PlayerSlotProps {
@@ -236,6 +236,9 @@ export const QuickMatchEntry: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [scoreError, setScoreError] = useState<string | null>(null);
+  const submitLockRef = useRef(false);
 
   const isClubAdmin = activeClub ? isAdminOfClub(activeClub.id) : false;
 
@@ -298,9 +301,9 @@ export const QuickMatchEntry: React.FC = () => {
   const team1FinalName = matchType === 'doubles' ? `${nameT1P1} & ${nameT1P2}` : nameT1P1;
   const team2FinalName = matchType === 'doubles' ? `${nameT2P1} & ${nameT2P2}` : nameT2P1;
 
-  const s1 = scoreTeam1 === '' ? 0 : Number(scoreTeam1);
-  const s2 = scoreTeam2 === '' ? 0 : Number(scoreTeam2);
-  const hasScore = scoreTeam1 !== '' && scoreTeam2 !== '';
+  const s1 = scoreTeam1.trim() === '' ? 0 : Number(scoreTeam1);
+  const s2 = scoreTeam2.trim() === '' ? 0 : Number(scoreTeam2);
+  const hasScore = scoreTeam1.trim() !== '' && scoreTeam2.trim() !== '';
   const winnerTeam: 1 | 2 = s1 >= s2 ? 1 : 2;
 
   const loserCount = matchType === 'singles' ? 1 : 2;
@@ -325,27 +328,46 @@ export const QuickMatchEntry: React.FC = () => {
     setT2Custom2(tempC2);
   };
 
+  const validateScore = (): string | null => {
+    const raw1 = scoreTeam1.trim();
+    const raw2 = scoreTeam2.trim();
+    if (raw1 === '' || raw2 === '') {
+      return 'Vui lòng nhập tỉ số cho cả hai bên.';
+    }
+    if (!/^\d+$/.test(raw1) || !/^\d+$/.test(raw2)) {
+      return 'Tỉ số phải là số nguyên không âm (ví dụ: 21).';
+    }
+    if (Number(raw1) > 99 || Number(raw2) > 99) {
+      return 'Tỉ số hợp lệ trong khoảng 0 đến 99.';
+    }
+    if (Number(raw1) === Number(raw2)) {
+      return 'Tỉ số cầu lông không có hòa. Vui lòng kiểm tra lại điểm số.';
+    }
+    return null;
+  };
+
   const handleSubmitMatch = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeClub) return;
+    if (submitLockRef.current) return;
     if (!isClubAdmin) {
-      alert('Chỉ Admin CLB mới có quyền ghi trận đấu. Vui lòng đăng nhập Admin!');
+      setErrorMsg('Chỉ Admin CLB mới có quyền ghi trận đấu. Vui lòng đăng nhập Admin.');
       return;
     }
 
-    if (!hasScore) {
-      alert('Vui lòng nhập tỉ số cho cả 2 đội!');
+    const scoreProblem = validateScore();
+    if (scoreProblem) {
+      setScoreError(scoreProblem);
+      setErrorMsg(null);
       return;
     }
 
-    if (s1 === s2) {
-      alert('Tỉ số cầu lông không có hòa. Vui lòng kiểm tra lại điểm số!');
-      return;
-    }
-
+    submitLockRef.current = true;
+    setScoreError(null);
+    setErrorMsg(null);
     try {
       setSubmitting(true);
-      const detailScore = `${s1}-${s2}`;
+      const detailScore = `${Number(scoreTeam1)}-${Number(scoreTeam2)}`;
 
       const payload = {
         matchType,
@@ -378,9 +400,10 @@ export const QuickMatchEntry: React.FC = () => {
       await loadClubData(activeClub.id);
     } catch (err: any) {
       console.error('Error submitting match:', err);
-      alert(err.message || 'Không thể ghi nhận trận đấu. Vui lòng thử lại.');
+      setErrorMsg(err.message || 'Không thể ghi nhận trận đấu. Vui lòng thử lại.');
     } finally {
       setSubmitting(false);
+      submitLockRef.current = false;
     }
   };
 
@@ -392,7 +415,7 @@ export const QuickMatchEntry: React.FC = () => {
       await api.deleteMatch(activeClub.id, matchId, getAuthTokenForClub(activeClub.id));
       await loadClubData(activeClub.id);
     } catch (err: any) {
-      alert(err.message || 'Chỉ Admin mới có quyền xóa trận đấu.');
+      setErrorMsg(err.message || 'Chỉ Admin mới có quyền xóa trận đấu.');
     }
   };
 
@@ -406,9 +429,16 @@ export const QuickMatchEntry: React.FC = () => {
         </div>
       )}
 
+      {errorMsg && (
+        <div className="p-3.5 rounded-2xl bg-rose-500/15 border border-rose-500/40 text-rose-300 flex items-center gap-2.5 text-xs sm:text-sm font-semibold animate-in fade-in slide-in-from-top-2">
+          <AlertCircle className="w-5 h-5 text-rose-400 shrink-0" />
+          <span className="min-w-0 break-words">{errorMsg}</span>
+        </div>
+      )}
+
       {/* Main Form - Mobile First Design */}
       <div className="bg-slate-900 border border-slate-800 rounded-2xl sm:rounded-3xl p-4 sm:p-6 shadow-2xl">
-        <form onSubmit={handleSubmitMatch} className="space-y-4">
+        <form onSubmit={handleSubmitMatch} noValidate className="space-y-4">
           
           {/* Header & Thể thức 1-1 / 2-2 Toggle */}
           <div className="flex items-center justify-between gap-2 border-b border-slate-800/80 pb-3">
@@ -590,13 +620,18 @@ export const QuickMatchEntry: React.FC = () => {
                 <input
                   type="number"
                   inputMode="numeric"
-                  pattern="[0-9]*"
-                  min={0}
-                  max={99}
                   placeholder="21"
                   value={scoreTeam1}
-                  onChange={(e) => setScoreTeam1(e.target.value)}
-                  className="w-full h-16 sm:h-20 bg-slate-900 border-2 border-emerald-500/50 rounded-2xl text-center text-3xl sm:text-4xl font-mono font-black text-emerald-400 placeholder-slate-700 focus:outline-none focus:border-emerald-400 focus:ring-2 focus:ring-emerald-500/20"
+                  onChange={(e) => {
+                    setScoreTeam1(e.target.value);
+                    setScoreError(null);
+                  }}
+                  aria-invalid={Boolean(scoreError)}
+                  className={`w-full h-16 sm:h-20 bg-slate-900 border-2 rounded-2xl text-center text-3xl sm:text-4xl font-mono font-black text-emerald-400 placeholder-slate-700 focus:outline-none focus:ring-2 ${
+                    scoreError
+                      ? 'border-rose-500/70 focus:border-rose-400 focus:ring-rose-500/20'
+                      : 'border-emerald-500/50 focus:border-emerald-400 focus:ring-emerald-500/20'
+                  }`}
                 />
               </div>
 
@@ -611,16 +646,28 @@ export const QuickMatchEntry: React.FC = () => {
                 <input
                   type="number"
                   inputMode="numeric"
-                  pattern="[0-9]*"
-                  min={0}
-                  max={99}
                   placeholder="18"
                   value={scoreTeam2}
-                  onChange={(e) => setScoreTeam2(e.target.value)}
-                  className="w-full h-16 sm:h-20 bg-slate-900 border-2 border-cyan-500/50 rounded-2xl text-center text-3xl sm:text-4xl font-mono font-black text-cyan-400 placeholder-slate-700 focus:outline-none focus:border-cyan-400 focus:ring-2 focus:ring-cyan-500/20"
+                  onChange={(e) => {
+                    setScoreTeam2(e.target.value);
+                    setScoreError(null);
+                  }}
+                  aria-invalid={Boolean(scoreError)}
+                  className={`w-full h-16 sm:h-20 bg-slate-900 border-2 rounded-2xl text-center text-3xl sm:text-4xl font-mono font-black text-cyan-400 placeholder-slate-700 focus:outline-none focus:ring-2 ${
+                    scoreError
+                      ? 'border-rose-500/70 focus:border-rose-400 focus:ring-rose-500/20'
+                      : 'border-cyan-500/50 focus:border-cyan-400 focus:ring-cyan-500/20'
+                  }`}
                 />
               </div>
             </div>
+
+            {scoreError && (
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-rose-400">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{scoreError}</span>
+              </div>
+            )}
           </div>
 
           {/* Banner Thống kê Tiền Quỹ Nộp */}

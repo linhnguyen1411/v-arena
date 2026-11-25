@@ -3,10 +3,16 @@ import { useClub } from '../context/ClubContext.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
 import { Member } from '../types/index.ts';
 import { api } from '../services/api.ts';
+import { DateInputVn } from './DateInputVn.tsx';
 import { 
   Users, UserPlus, Phone, Award, Edit, Check, X, 
-  Search, ShieldCheck, Dumbbell, Eye
+  Search, ShieldCheck, Dumbbell, Eye, Loader2, AlertCircle
 } from 'lucide-react';
+
+interface ToastState {
+  type: 'success' | 'error';
+  text: string;
+}
 
 export const MembersView: React.FC = () => {
   const { activeClub } = useClub();
@@ -15,6 +21,9 @@ export const MembersView: React.FC = () => {
 
   const [members, setMembers] = useState<Member[]>([]);
   const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [toast, setToast] = useState<ToastState | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [showAddModal, setShowAddModal] = useState(false);
   const [editingMember, setEditingMember] = useState<Member | null>(null);
@@ -45,17 +54,28 @@ export const MembersView: React.FC = () => {
     }
   };
 
+  const showToast = (type: ToastState['type'], text: string) => {
+    setToast({ type, text });
+    setTimeout(() => setToast(null), 4000);
+  };
+
   const handleCreateMember = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeClub) return;
+    if (!activeClub || saving) return;
     if (!isClubAdmin) {
-      alert('Chỉ Admin CLB mới có quyền thêm thành viên. Vui lòng đăng nhập Admin!');
+      showToast('error', 'Chỉ Admin CLB mới có quyền thêm thành viên. Vui lòng đăng nhập Admin.');
+      return;
+    }
+    if (!name.trim()) {
+      setFormError('Vui lòng nhập họ và tên thành viên.');
       return;
     }
 
+    setSaving(true);
+    setFormError(null);
     try {
       await api.createMember(activeClub.id, {
-        name,
+        name: name.trim(),
         nickname,
         phone,
         dateOfBirth: dateOfBirth || null,
@@ -68,24 +88,33 @@ export const MembersView: React.FC = () => {
       setNickname('');
       setPhone('');
       setDateOfBirth('');
+      showToast('success', 'Đã thêm thành viên mới.');
       await loadMembers(activeClub.id);
     } catch (err: any) {
       console.error('Failed to create member:', err);
-      alert(err.message || 'Không thể thêm thành viên');
+      setFormError(err.message || 'Không thể thêm thành viên.');
+    } finally {
+      setSaving(false);
     }
   };
 
   const handleUpdateMember = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeClub || !editingMember) return;
+    if (!activeClub || !editingMember || saving) return;
     if (!isClubAdmin) {
-      alert('Chỉ Admin CLB mới có quyền sửa thông tin thành viên. Vui lòng đăng nhập Admin!');
+      showToast('error', 'Chỉ Admin CLB mới có quyền sửa thông tin thành viên. Vui lòng đăng nhập Admin.');
+      return;
+    }
+    if (!editingMember.name.trim()) {
+      setFormError('Vui lòng nhập họ và tên thành viên.');
       return;
     }
 
+    setSaving(true);
+    setFormError(null);
     try {
       await api.updateMember(activeClub.id, editingMember.id, {
-        name: editingMember.name,
+        name: editingMember.name.trim(),
         nickname: editingMember.nickname,
         phone: editingMember.phone,
         dateOfBirth: editingMember.dateOfBirth || null,
@@ -95,10 +124,13 @@ export const MembersView: React.FC = () => {
       }, getAuthTokenForClub(activeClub.id));
 
       setEditingMember(null);
+      showToast('success', 'Đã cập nhật thông tin thành viên.');
       await loadMembers(activeClub.id);
     } catch (err: any) {
       console.error('Failed to update member:', err);
-      alert(err.message || 'Không thể cập nhật thành viên');
+      setFormError(err.message || 'Không thể cập nhật thành viên.');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -110,6 +142,23 @@ export const MembersView: React.FC = () => {
 
   return (
     <div className="space-y-8">
+      {toast && (
+        <div
+          className={`fixed top-20 right-4 z-[60] max-w-xs p-3.5 rounded-xl border shadow-2xl flex items-start gap-2 text-xs font-semibold animate-in fade-in slide-in-from-top-2 ${
+            toast.type === 'success'
+              ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+              : 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+          }`}
+        >
+          {toast.type === 'success' ? (
+            <Check className="w-4 h-4 shrink-0 mt-0.5" />
+          ) : (
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+          )}
+          <span className="break-words">{toast.text}</span>
+        </div>
+      )}
+
       {/* Top Banner */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-slate-900/90 p-6 rounded-2xl border border-slate-800">
         <div>
@@ -133,7 +182,7 @@ export const MembersView: React.FC = () => {
 
         {isClubAdmin ? (
           <button
-            onClick={() => setShowAddModal(true)}
+            onClick={() => { setFormError(null); setShowAddModal(true); }}
             className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm shadow-md shadow-emerald-600/20 transition cursor-pointer self-start sm:self-auto"
           >
             <UserPlus className="w-4 h-4" />
@@ -167,6 +216,18 @@ export const MembersView: React.FC = () => {
       </div>
 
       {/* Members Grid */}
+      {loading && members.length === 0 ? (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="h-56 rounded-2xl bg-slate-900/80 border border-slate-800 animate-pulse" />
+          ))}
+        </div>
+      ) : filtered.length === 0 ? (
+        <div className="p-8 text-center text-xs text-slate-400 bg-slate-900 rounded-2xl border border-slate-800">
+          Chưa có thành viên nào{search ? ' khớp với từ khóa tìm kiếm' : ''}.
+          {isClubAdmin && !search ? ' Bấm "+ Thêm Thành Viên Mới" để bắt đầu.' : ''}
+        </div>
+      ) : (
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         {filtered.map((m) => {
           const winRate = m.totalMatches > 0 ? Math.round((m.totalWins / m.totalMatches) * 100) : 0;
@@ -193,7 +254,7 @@ export const MembersView: React.FC = () => {
                 {isClubAdmin && (
                   <button
                     type="button"
-                    onClick={() => setEditingMember(m)}
+                    onClick={() => { setFormError(null); setEditingMember(m); }}
                     className="p-1.5 rounded-lg bg-slate-800 text-slate-400 hover:text-white hover:bg-slate-700 transition cursor-pointer shrink-0"
                     title="Chỉnh sửa thông tin"
                   >
@@ -241,6 +302,7 @@ export const MembersView: React.FC = () => {
           );
         })}
       </div>
+      )}
 
       {/* MODAL 1: Add Member */}
       {showAddModal && (
@@ -251,14 +313,20 @@ export const MembersView: React.FC = () => {
               Thêm Vợt Thủ Mới
             </h3>
 
-            <form onSubmit={handleCreateMember} className="space-y-4">
+            <form onSubmit={handleCreateMember} noValidate className="space-y-4">
+              <fieldset disabled={saving} className="space-y-4">
+              {formError && (
+                <p className="text-xs font-semibold text-rose-400 flex items-start gap-1.5">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{formError}</span>
+                </p>
+              )}
               <div>
                 <label className="text-xs font-bold text-slate-400 block mb-1">Họ và Tên</label>
                 <input
                   type="text"
-                  required
                   value={name}
-                  onChange={(e) => setName(e.target.value)}
+                  onChange={(e) => { setName(e.target.value); setFormError(null); }}
                   placeholder="VD: Nguyễn Tuấn Anh"
                   className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
                 />
@@ -287,11 +355,10 @@ export const MembersView: React.FC = () => {
               </div>
 
               <div>
-                <label className="text-xs font-bold text-slate-400 block mb-1">Ngày sinh</label>
-                <input
-                  type="date"
+                <label className="text-xs font-bold text-slate-400 block mb-1">Ngày sinh (dd/mm/yyyy)</label>
+                <DateInputVn
                   value={dateOfBirth}
-                  onChange={(e) => setDateOfBirth(e.target.value)}
+                  onChange={setDateOfBirth}
                   className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
                 />
               </div>
@@ -318,8 +385,8 @@ export const MembersView: React.FC = () => {
                     onChange={(e: any) => setDominantHand(e.target.value)}
                     className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
                   >
-                    <option value="right">Tay Phải</option>
-                    <option value="left">Tay Trái</option>
+                    <option value="right">Tay phải</option>
+                    <option value="left">Tay trái</option>
                   </select>
                 </div>
               </div>
@@ -327,18 +394,26 @@ export const MembersView: React.FC = () => {
               <div className="flex items-center justify-end gap-3 pt-2">
                 <button
                   type="button"
-                  onClick={() => setShowAddModal(false)}
-                  className="px-4 py-2 rounded-lg bg-slate-800 text-slate-300 text-xs font-bold hover:bg-slate-700 cursor-pointer"
+                  onClick={() => { setShowAddModal(false); setFormError(null); }}
+                  className="px-4 py-2 rounded-lg bg-slate-800 text-slate-300 text-xs font-bold hover:bg-slate-700 cursor-pointer disabled:opacity-50"
                 >
                   Hủy
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition cursor-pointer"
+                  className="px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
                 >
-                  Lưu Thành Viên
+                  {saving ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      Đang lưu...
+                    </>
+                  ) : (
+                    'Lưu Thành Viên'
+                  )}
                 </button>
               </div>
+              </fieldset>
             </form>
           </div>
         </div>
@@ -353,14 +428,20 @@ export const MembersView: React.FC = () => {
               Chỉnh Sửa Vợt Thủ
             </h3>
 
-            <form onSubmit={handleUpdateMember} className="space-y-4">
+            <form onSubmit={handleUpdateMember} noValidate className="space-y-4">
+              <fieldset disabled={saving} className="space-y-4">
+              {formError && (
+                <p className="text-xs font-semibold text-rose-400 flex items-start gap-1.5">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{formError}</span>
+                </p>
+              )}
               <div>
                 <label className="text-xs font-bold text-slate-400 block mb-1">Họ và Tên</label>
                 <input
                   type="text"
-                  required
                   value={editingMember.name}
-                  onChange={(e) => setEditingMember({ ...editingMember, name: e.target.value })}
+                  onChange={(e) => { setEditingMember({ ...editingMember, name: e.target.value }); setFormError(null); }}
                   className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
                 />
               </div>
@@ -386,11 +467,10 @@ export const MembersView: React.FC = () => {
               </div>
 
               <div>
-                <label className="text-xs font-bold text-slate-400 block mb-1">Ngày sinh</label>
-                <input
-                  type="date"
+                <label className="text-xs font-bold text-slate-400 block mb-1">Ngày sinh (dd/mm/yyyy)</label>
+                <DateInputVn
                   value={editingMember.dateOfBirth || ''}
-                  onChange={(e) => setEditingMember({ ...editingMember, dateOfBirth: e.target.value || null })}
+                  onChange={(iso) => setEditingMember({ ...editingMember, dateOfBirth: iso || null })}
                   className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
                 />
               </div>
@@ -426,18 +506,26 @@ export const MembersView: React.FC = () => {
               <div className="flex items-center justify-end gap-3 pt-2">
                 <button
                   type="button"
-                  onClick={() => setEditingMember(null)}
-                  className="px-4 py-2 rounded-lg bg-slate-800 text-slate-300 text-xs font-bold hover:bg-slate-700 cursor-pointer"
+                  onClick={() => { setEditingMember(null); setFormError(null); }}
+                  className="px-4 py-2 rounded-lg bg-slate-800 text-slate-300 text-xs font-bold hover:bg-slate-700 cursor-pointer disabled:opacity-50"
                 >
                   Hủy
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition cursor-pointer"
+                  className="px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
                 >
-                  Cập Nhật
+                  {saving ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      Đang lưu...
+                    </>
+                  ) : (
+                    'Cập Nhật'
+                  )}
                 </button>
               </div>
+              </fieldset>
             </form>
           </div>
         </div>

@@ -23,6 +23,11 @@ export const ClubAdminLoginModal: React.FC<ClubAdminLoginModalProps> = ({ isOpen
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
+    if (!username.trim() || !password) {
+      setErrorMsg('Vui lòng nhập ID đăng nhập và mật khẩu Admin.');
+      return;
+    }
+    if (submitting) return;
     try {
       setSubmitting(true);
       const { club, adminToken } = await api.loginClubAdmin(activeClub.id, username.trim(), password);
@@ -64,7 +69,7 @@ export const ClubAdminLoginModal: React.FC<ClubAdminLoginModalProps> = ({ isOpen
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="space-y-3.5">
+        <form onSubmit={handleSubmit} noValidate className="space-y-3.5">
           <div>
             <label className="text-xs font-bold text-slate-300 flex items-center gap-1 mb-1">
               <User className="w-3.5 h-3.5 text-slate-400" />
@@ -72,7 +77,6 @@ export const ClubAdminLoginModal: React.FC<ClubAdminLoginModalProps> = ({ isOpen
             </label>
             <input
               type="text"
-              required
               autoComplete="username"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
@@ -88,7 +92,6 @@ export const ClubAdminLoginModal: React.FC<ClubAdminLoginModalProps> = ({ isOpen
             </label>
             <input
               type="password"
-              required
               autoComplete="current-password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}

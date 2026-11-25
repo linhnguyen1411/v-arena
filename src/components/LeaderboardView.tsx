@@ -4,8 +4,8 @@ import { useClub } from '../context/ClubContext.tsx';
 import { Member } from '../types/index.ts';
 import { api } from '../services/api.ts';
 import { 
-  Crown, Trophy, Award, Sparkles, TrendingUp, TrendingDown,
-  Coins, ShieldAlert, HeartHandshake, Flame, Medal
+  Crown, Trophy, Sparkles,
+  Coins, HeartHandshake, Loader2
 } from 'lucide-react';
 
 export const LeaderboardView: React.FC = () => {
@@ -122,11 +122,45 @@ export const LeaderboardView: React.FC = () => {
             }`}
           >
             <Coins className="w-4 h-4 shrink-0" />
-            <span>2. TOP ĐÓNG QUỸ (THUA)</span>
+            <span>2. TOP ĐÓNG QUỸ (BỊ PHẠT KHI THUA)</span>
           </button>
         </div>
+        <p className="text-[11px] text-slate-500 mt-2">
+          Mục 2 xếp hạng theo <strong className="text-slate-400">tổng tiền đã nộp quỹ</strong> (chủ yếu từ tiền phạt khi thua trận), kèm tỉ lệ thua để tham khảo.
+        </p>
       </div>
 
+      {loading && members.length === 0 ? (
+        <div className="space-y-4" aria-busy="true" aria-label="Đang tải bảng vinh danh">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
+            <div className="p-3.5 border-b border-slate-800 flex items-center gap-2 text-xs font-bold text-slate-400">
+              <Loader2 className="w-4 h-4 animate-spin text-emerald-400" />
+              Đang tải bảng vinh danh...
+            </div>
+            <div className="divide-y divide-slate-800/80">
+              {[0, 1, 2, 3].map((i) => (
+                <div key={i} className="p-3 sm:p-3.5 flex items-center justify-between gap-3 animate-pulse">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-6 h-6 rounded-full bg-slate-800 shrink-0" />
+                    <div className="space-y-1.5">
+                      <div className="h-3 w-28 sm:w-36 bg-slate-800 rounded" />
+                      <div className="h-2.5 w-20 bg-slate-800/70 rounded" />
+                    </div>
+                  </div>
+                  <div className="h-3 w-12 bg-slate-800 rounded shrink-0" />
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      ) : members.length === 0 ? (
+        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-8 text-center space-y-1.5">
+          <Trophy className="w-8 h-8 text-slate-600 mx-auto" />
+          <p className="text-sm font-bold text-slate-300">Chưa có dữ liệu vinh danh</p>
+          <p className="text-xs text-slate-500">Thêm thành viên và ghi trận đấu để bảng vinh danh bắt đầu cập nhật.</p>
+        </div>
+      ) : (
+      <>
       {/* ========================================================================= */}
       {/* PHẦN 1: VINH DANH TỈ LỆ THẮNG CAO NHẤT (VUA SÂN ĐẤU) */}
       {/* ========================================================================= */}
@@ -347,6 +381,8 @@ export const LeaderboardView: React.FC = () => {
             </div>
           </div>
         </div>
+      )}
+      </>
       )}
     </div>
   );

@@ -22,10 +22,14 @@ const ClubContext = createContext<ClubContextType>({
   refreshClubs: async () => {},
 });
 
+const RESERVED_PATHS = new Set(['super-admin']);
+
 function getSlugFromPath(): string {
   const path = window.location.pathname.replace(/^\/+|\/+$/g, '');
   if (!path) return '';
-  return path.split('/')[0].toLowerCase();
+  const segment = path.split('/')[0].toLowerCase();
+  if (RESERVED_PATHS.has(segment)) return '';
+  return segment;
 }
 
 export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {

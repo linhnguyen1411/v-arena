@@ -5,6 +5,11 @@ interface ClubAdminSession {
   username: string;
 }
 
+interface SuperAdminSession {
+  token: string;
+  username: string;
+}
+
 interface AuthContextType {
   clubSessions: Record<number, ClubAdminSession>;
   setClubAdminSession: (clubId: number, username: string, token: string) => void;
@@ -15,10 +20,14 @@ interface AuthContextType {
   setClubViewSession: (clubId: number, token: string) => void;
   clearClubViewSession: (clubId: number) => void;
   hasViewAccessToClub: (clubId?: number) => boolean;
+  superSession: SuperAdminSession | null;
+  setSuperSession: (username: string, token: string) => void;
+  clearSuperSession: () => void;
 }
 
 const STORAGE_KEY = 'vbadminton_club_admin_sessions';
 const VIEW_STORAGE_KEY = 'vbadminton_club_view_sessions';
+const SUPER_STORAGE_KEY = 'vbadminton_super_admin';
 
 const AuthContext = createContext<AuthContextType>({
   clubSessions: {},
@@ -30,6 +39,9 @@ const AuthContext = createContext<AuthContextType>({
   setClubViewSession: () => {},
   clearClubViewSession: () => {},
   hasViewAccessToClub: () => false,
+  superSession: null,
+  setSuperSession: () => {},
+  clearSuperSession: () => {},
 });
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -49,45 +61,82 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return {};
     }
   });
-
-  const persistSessions = (next: Record<number, ClubAdminSession>) => {
-    setClubSessions(next);
+  const [superSession, setSuperSessionState] = useState<SuperAdminSession | null>(() => {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      const saved = localStorage.getItem(SUPER_STORAGE_KEY);
+      return saved ? JSON.parse(saved) : null;
+    } catch {
+      return null;
+    }
+  });
+
+  const setSuperSession = (username: string, token: string) => {
+    const next = { username, token };
+    setSuperSessionState(next);
+    try {
+      localStorage.setItem(SUPER_STORAGE_KEY, JSON.stringify(next));
     } catch {
       // Ignore storage error
     }
   };
 
-  const persistViewSessions = (next: Record<number, string>) => {
-    setClubViewSessions(next);
+  const clearSuperSession = () => {
+    setSuperSessionState(null);
     try {
-      localStorage.setItem(VIEW_STORAGE_KEY, JSON.stringify(next));
+      localStorage.removeItem(SUPER_STORAGE_KEY);
     } catch {
       // Ignore storage error
     }
   };
 
   const setClubAdminSession = (clubId: number, username: string, token: string) => {
-    const next = { ...clubSessions, [clubId]: { username, token } };
-    persistSessions(next);
+    setClubSessions((current) => {
+      const next = { ...current, [clubId]: { username, token } };
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore storage error
+      }
+      return next;
+    });
   };
 
   const clearClubAdminSession = (clubId: number) => {
-    const next = { ...clubSessions };
-    delete next[clubId];
-    persistSessions(next);
+    setClubSessions((current) => {
+      const next = { ...current };
+      delete next[clubId];
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore storage error
+      }
+      return next;
+    });
   };
 
   const setClubViewSession = (clubId: number, token: string) => {
-    const next = { ...clubViewSessions, [clubId]: token };
-    persistViewSessions(next);
+    setClubViewSessions((current) => {
+      const next = { ...current, [clubId]: token };
+      try {
+        localStorage.setItem(VIEW_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore storage error
+      }
+      return next;
+    });
   };
 
   const clearClubViewSession = (clubId: number) => {
-    const next = { ...clubViewSessions };
-    delete next[clubId];
-    persistViewSessions(next);
+    setClubViewSessions((current) => {
+      const next = { ...current };
+      delete next[clubId];
+      try {
+        localStorage.setItem(VIEW_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore storage error
+      }
+      return next;
+    });
   };
 
   const getAuthTokenForClub = (clubId?: number): string | undefined => {
@@ -119,6 +168,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setClubViewSession,
         clearClubViewSession,
         hasViewAccessToClub,
+        superSession,
+        setSuperSession,
+        clearSuperSession,
       }}
     >
       {children}

@@ -1,5 +1,3 @@
-import secrets
-
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -41,8 +39,7 @@ def list_clubs(db: Session = Depends(get_db)):
     return db.scalars(select(Club).order_by(Club.id)).all()
 
 
-@router.post("", response_model=ClubAuthOut, status_code=201)
-def create_club(payload: ClubCreate, db: Session = Depends(get_db)):
+def create_club_record(db: Session, payload: ClubCreate) -> Club:
     required = {
         "Tên CLB": payload.name,
         "ID đăng nhập Admin": payload.admin_username,
@@ -67,7 +64,10 @@ def create_club(payload: ClubCreate, db: Session = Depends(get_db)):
 
     clean_slug = slugify(payload.slug or payload.name) or f"clb-{int(vietnam_today().strftime('%Y%m%d'))}"
     if db.scalar(select(Club.id).where(Club.slug == clean_slug)) is not None:
-        clean_slug = f"{clean_slug}-{secrets.randbelow(900) + 100}"
+        raise HTTPException(
+            status_code=400,
+            detail="Slug này đã được sử dụng, vui lòng chọn slug khác.",
+        )
 
     club = Club(
         name=payload.name.strip(),
@@ -84,7 +84,12 @@ def create_club(payload: ClubCreate, db: Session = Depends(get_db)):
     db.add(club)
     db.commit()
     db.refresh(club)
+    return club
 
+
+@router.post("", response_model=ClubAuthOut, status_code=201)
+def create_club(payload: ClubCreate, db: Session = Depends(get_db)):
+    club = create_club_record(db, payload)
     token = create_club_admin_token(club.id, club.admin_username or payload.admin_username)
     return ClubAuthOut(club=ClubOut.model_validate(club), admin_token=token)
 

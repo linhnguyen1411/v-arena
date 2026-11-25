@@ -205,7 +205,7 @@ export const ClubViewGateModal: React.FC<ClubViewGateModalProps> = ({
               </div>
             )}
 
-            <form onSubmit={handleSubmit} className="space-y-4">
+            <form onSubmit={handleSubmit} noValidate className="space-y-4">
               <div>
                 <label className="text-xs font-bold text-slate-300 flex items-center gap-1.5 mb-1.5">
                   <Lock className="w-3.5 h-3.5 text-amber-400" />
@@ -214,7 +214,6 @@ export const ClubViewGateModal: React.FC<ClubViewGateModalProps> = ({
                 <div className="relative">
                   <input
                     type={showPassword ? 'text' : 'password'}
-                    required
                     autoFocus
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}

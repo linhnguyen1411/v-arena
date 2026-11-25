@@ -152,3 +152,53 @@ export interface FundReport {
   topFundContributors: Member[];
   transactions: Transaction[];
 }
+
+export interface SuperClubRow extends Club {
+  memberCount: number;
+  matchCount: number;
+  tournamentCount: number;
+  totalIncome: number;
+  totalExpense: number;
+  balance: number;
+}
+
+export interface SuperTotals {
+  clubCount: number;
+  memberCount: number;
+  matchCount: number;
+  tournamentCount: number;
+  transactionCount: number;
+  totalIncome: number;
+  totalExpense: number;
+  balance: number;
+  matchFundCollected: number;
+}
+
+export interface SuperRecentMatch {
+  id: number;
+  clubId: number;
+  clubName: string;
+  team1Name: string;
+  team2Name: string;
+  detailScore: string;
+  winnerTeam: number;
+  playedAt: string;
+}
+
+export interface SuperRecentTransaction {
+  id: number;
+  clubId: number;
+  clubName: string;
+  type: string;
+  category: 'income' | 'expense';
+  amount: number;
+  description: string;
+  date: string;
+}
+
+export interface SuperOverview {
+  totals: SuperTotals;
+  clubs: SuperClubRow[];
+  recentMatches: SuperRecentMatch[];
+  recentTransactions: SuperRecentTransaction[];
+}

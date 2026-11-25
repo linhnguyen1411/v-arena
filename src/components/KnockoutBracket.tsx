@@ -311,12 +311,24 @@ export const KnockoutBracket: React.FC<KnockoutBracketProps> = ({
     });
   }, [groups, teams]);
 
-  // Determine bracket depth: 3 rounds (QF -> SF -> F), 2 rounds (SF -> F), or 1 round (F)
-  const showQuarterFinals = qfMatches.length > 0 || (tournament.format === 'knockout' && teams.length > 4);
-  const showSemiFinals =
-    showQuarterFinals ||
-    sfMatches.length > 0 ||
-    (tournament.format === 'group_stage_knockout' && finalMatches.length === 0 && teams.length >= 4);
+  // Bracket depth derives from the actual number of qualified teams, not from raw team count.
+  // group_stage_knockout sends 2 qualifiers per seated group; a single group of 2+ teams
+  // therefore goes straight to the final, 2 groups start at semifinals, 4 groups at quarterfinals.
+  const knockoutBracketSize = useMemo(() => {
+    if (tournament.format === 'knockout') {
+      if (teams.length < 2) return 0;
+      return teams.length > 4 ? 8 : teams.length > 2 ? 4 : 2;
+    }
+    if (tournament.format === 'group_stage_knockout') {
+      const seatedGroups = groups.filter((g) => teams.some((t) => t.groupId === g.id));
+      const qualifiers = Math.min(seatedGroups.length * 2, teams.length);
+      if (qualifiers >= 2) return qualifiers > 4 ? 8 : qualifiers > 2 ? 4 : 2;
+    }
+    return 0;
+  }, [tournament.format, groups, teams]);
+
+  const showQuarterFinals = qfMatches.length > 0 || knockoutBracketSize === 8;
+  const showSemiFinals = showQuarterFinals || sfMatches.length > 0 || knockoutBracketSize === 4;
 
   const qfSlots: BracketSlotData[] = useMemo(() => {
     if (!showQuarterFinals) return [];
@@ -400,8 +412,8 @@ export const KnockoutBracket: React.FC<KnockoutBracketProps> = ({
 
   const finalSlot: BracketSlotData = useMemo(() => {
     const m = finalMatches[0] || null;
-    let fallback1 = 'Chờ Bán Kết 1';
-    let fallback2 = 'Chờ Bán Kết 2';
+    let fallback1 = 'Chờ xác định';
+    let fallback2 = 'Chờ xác định';
     let projectedId1: number | null = null;
     let projectedId2: number | null = null;
 
@@ -411,11 +423,21 @@ export const KnockoutBracket: React.FC<KnockoutBracketProps> = ({
       if (s1?.winnerTeamId && teamsMap.has(s1.winnerTeamId)) {
         fallback1 = teamsMap.get(s1.winnerTeamId)!.name;
         projectedId1 = s1.winnerTeamId;
+      } else {
+        fallback1 = 'Thắng Bán Kết 1';
       }
       if (s2?.winnerTeamId && teamsMap.has(s2.winnerTeamId)) {
         fallback2 = teamsMap.get(s2.winnerTeamId)!.name;
         projectedId2 = s2.winnerTeamId;
+      } else {
+        fallback2 = 'Thắng Bán Kết 2';
       }
+    } else if (projectedGroupQualifiers.length === 1) {
+      const only = projectedGroupQualifiers[0];
+      fallback1 = only.first ? only.first.name : `Nhất ${only.groupName}`;
+      fallback2 = only.second ? only.second.name : `Nhì ${only.groupName}`;
+      projectedId1 = only.first?.id ?? null;
+      projectedId2 = only.second?.id ?? null;
     } else if (projectedGroupQualifiers.length >= 2) {
       const gA = projectedGroupQualifiers[0];
       const gB = projectedGroupQualifiers[1];
