@@ -104,6 +104,8 @@ export interface TournamentTeam {
   name: string;
   player1Id: number | null;
   player2Id: number | null;
+  player1Name: string | null;
+  player2Name: string | null;
   points: number;
   matchesPlayed: number;
   matchesWon: number;

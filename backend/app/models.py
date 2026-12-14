@@ -145,6 +145,8 @@ class TournamentTeam(Base):
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     player1_id: Mapped[int | None] = mapped_column(ForeignKey("members.id", ondelete="SET NULL"))
     player2_id: Mapped[int | None] = mapped_column(ForeignKey("members.id", ondelete="SET NULL"))
+    player1_name: Mapped[str | None] = mapped_column(String(200))
+    player2_name: Mapped[str | None] = mapped_column(String(200))
     points: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     matches_played: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     matches_won: Mapped[int] = mapped_column(Integer, default=0, nullable=False)

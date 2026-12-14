@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 def to_camel(value: str) -> str:
@@ -130,6 +130,8 @@ class TournamentTeamOut(ORMModel):
     name: str
     player1_id: int | None = None
     player2_id: int | None = None
+    player1_name: str | None = None
+    player2_name: str | None = None
     points: int
     matches_played: int
     matches_won: int
@@ -309,6 +311,8 @@ class TournamentTeamCreate(InputModel):
     group_id: int | None = None
     player1_id: int | None = None
     player2_id: int | None = None
+    player1_name: str | None = Field(default=None, max_length=200)
+    player2_name: str | None = Field(default=None, max_length=200)
 
 
 class TournamentMatchCreate(InputModel):

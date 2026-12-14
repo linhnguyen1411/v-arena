@@ -27,6 +27,11 @@ def _run_light_migrations() -> None:
                 text("ALTER TABLE tournaments ADD COLUMN sport VARCHAR(50) NOT NULL DEFAULT 'Cầu lông'")
             )
 
+        team_columns = {column["name"] for column in inspect(conn).get_columns("tournament_teams")}
+        for column in ("player1_name", "player2_name"):
+            if column not in team_columns:
+                conn.execute(text(f"ALTER TABLE tournament_teams ADD COLUMN {column} VARCHAR(200)"))
+
         # Throwing flowers is now visual-only; drop the old click counters.
         tables = set(inspect(conn).get_table_names())
         for legacy in ("cheer_counters", "birthday_cheers"):

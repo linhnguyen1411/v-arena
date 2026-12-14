@@ -3,7 +3,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..database import get_db
-from ..models import Club, Tournament, TournamentGroup, TournamentMatch, TournamentTeam
+from ..models import Club, Member, Tournament, TournamentGroup, TournamentMatch, TournamentTeam
 from ..schemas import (
     TournamentCreate,
     TournamentGroupOut,
@@ -124,6 +124,24 @@ def get_tournament_detail(tournament_id: int, db: Session = Depends(get_db)):
     }
 
 
+def _resolve_team_player(
+    db: Session,
+    club_id: int,
+    member_id: int | None,
+    guest_name: str | None,
+) -> tuple[int | None, str | None]:
+    if member_id is None:
+        name = (guest_name or "").strip()
+        return None, name or None
+    member = db.get(Member, member_id)
+    if member is None or member.club_id != club_id:
+        raise HTTPException(
+            status_code=400,
+            detail="Thành viên được chọn không thuộc câu lạc bộ của giải",
+        )
+    return member.id, None
+
+
 @router.post("/tournaments/{tournament_id}/teams", response_model=TournamentTeamOut, status_code=201)
 def add_tournament_team(
     tournament_id: int,
@@ -131,7 +149,7 @@ def add_tournament_team(
     db: Session = Depends(get_db),
     _admin: dict = Depends(require_tournament_admin),
 ):
-    _get_tournament(db, tournament_id)
+    tournament = _get_tournament(db, tournament_id)
     if not payload.name or not payload.name.strip():
         raise HTTPException(status_code=400, detail="Tên đội/cặp đấu là bắt buộc")
     if payload.group_id is not None:
@@ -139,12 +157,23 @@ def add_tournament_team(
         if group is None or group.tournament_id != tournament_id:
             raise HTTPException(status_code=400, detail="Bảng đấu không hợp lệ")
 
+    player1_id, player1_name = _resolve_team_player(
+        db, tournament.club_id, payload.player1_id, payload.player1_name
+    )
+    player2_id, player2_name = _resolve_team_player(
+        db, tournament.club_id, payload.player2_id, payload.player2_name
+    )
+    if player1_id is not None and player1_id == player2_id:
+        raise HTTPException(status_code=400, detail="Một VĐV không thể thi đấu ở cả hai vị trí")
+
     team = TournamentTeam(
         tournament_id=tournament_id,
         group_id=payload.group_id,
         name=payload.name.strip(),
-        player1_id=payload.player1_id,
-        player2_id=payload.player2_id,
+        player1_id=player1_id,
+        player2_id=player2_id,
+        player1_name=player1_name,
+        player2_name=player2_name,
         points=0,
         matches_played=0,
         matches_won=0,

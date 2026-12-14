@@ -13,6 +13,8 @@ import {
 
 type SavingAction = 'create' | 'team' | 'score' | 'podium' | 'match' | null;
 
+const GUEST_PLAYER = '__guest__';
+
 function formatDateVn(value?: string | null): string {
   if (!value) return '';
   const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(value.trim());
@@ -87,6 +89,8 @@ export const TournamentsView: React.FC = () => {
   const [teamGroupId, setTeamGroupId] = useState<string>('');
   const [player1Id, setPlayer1Id] = useState<string>('');
   const [player2Id, setPlayer2Id] = useState<string>('');
+  const [player1GuestName, setPlayer1GuestName] = useState('');
+  const [player2GuestName, setPlayer2GuestName] = useState('');
 
   // Match score recording modal (single game, 2 numbers)
   const [recordingMatch, setRecordingMatch] = useState<TournamentMatch | null>(null);
@@ -198,20 +202,43 @@ export const TournamentsView: React.FC = () => {
       return;
     }
 
+    const isDoubles = activeTourneyDetail?.tournament.matchType === 'doubles';
+    const player1IsGuest = player1Id === GUEST_PLAYER;
+    const player2IsGuest = isDoubles && player2Id === GUEST_PLAYER;
+    if (player1IsGuest && !player1GuestName.trim()) {
+      setTeamFormError('Vui lòng nhập tên VĐV khách hoặc bỏ chọn "Khách ngoài CLB".');
+      return;
+    }
+    if (player2IsGuest && !player2GuestName.trim()) {
+      setTeamFormError('Vui lòng nhập tên VĐV khách hoặc bỏ chọn "Khách ngoài CLB".');
+      return;
+    }
+
+    const player1 = player1Id && !player1IsGuest ? Number(player1Id) : null;
+    const player2 = isDoubles && player2Id && !player2IsGuest ? Number(player2Id) : null;
+    if (player1 !== null && player1 === player2) {
+      setTeamFormError('Một VĐV không thể thi đấu ở cả hai vị trí.');
+      return;
+    }
+
     setSavingAction('team');
     setTeamFormError(null);
     try {
       await api.addTournamentTeam(selectedTourneyId, {
         name: teamName.trim(),
         groupId: teamGroupId ? Number(teamGroupId) : null,
-        player1Id: player1Id ? Number(player1Id) : null,
-        player2Id: player2Id ? Number(player2Id) : null,
+        player1Id: player1,
+        player2Id: player2,
+        player1Name: player1IsGuest ? player1GuestName.trim() : null,
+        player2Name: player2IsGuest ? player2GuestName.trim() : null,
       }, getAuthTokenForClub(activeClub.id));
 
       setTeamName('');
       setTeamGroupId('');
       setPlayer1Id('');
       setPlayer2Id('');
+      setPlayer1GuestName('');
+      setPlayer2GuestName('');
       setScheduleMessage(null);
       await loadDetail(selectedTourneyId);
       showToast('success', 'Đã thêm đội vào giải.');
@@ -1021,31 +1048,54 @@ export const TournamentsView: React.FC = () => {
                       <label className="text-xs font-bold text-slate-400 block mb-1">Thành Viên 1</label>
                       <select
                         value={player1Id}
-                        onChange={(e) => setPlayer1Id(e.target.value)}
+                        onChange={(e) => { setPlayer1Id(e.target.value); setPlayer1GuestName(''); setTeamFormError(null); }}
                         className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-white focus:outline-none focus:border-emerald-500"
                       >
-                        <option value="">-- Tùy chọn --</option>
+                        <option value="">-- Không chọn --</option>
+                        <option value={GUEST_PLAYER}>Khách ngoài CLB (nhập tay)</option>
                         {members.map((m) => (
                           <option key={m.id} value={m.id}>{m.name}</option>
                         ))}
                       </select>
+                      {player1Id === GUEST_PLAYER && (
+                        <input
+                          type="text"
+                          value={player1GuestName}
+                          onChange={(e) => { setPlayer1GuestName(e.target.value); setTeamFormError(null); }}
+                          placeholder="Nhập tên VĐV khách"
+                          className="mt-2 w-full bg-slate-800 border border-amber-500/60 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-amber-400"
+                        />
+                      )}
                     </div>
                     {activeTourneyDetail.tournament.matchType === 'doubles' && (
                       <div>
                         <label className="text-xs font-bold text-slate-400 block mb-1">Thành Viên 2</label>
                         <select
                           value={player2Id}
-                          onChange={(e) => setPlayer2Id(e.target.value)}
+                          onChange={(e) => { setPlayer2Id(e.target.value); setPlayer2GuestName(''); setTeamFormError(null); }}
                           className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-white focus:outline-none focus:border-emerald-500"
                         >
-                          <option value="">-- Tùy chọn --</option>
+                          <option value="">-- Không chọn --</option>
+                          <option value={GUEST_PLAYER}>Khách ngoài CLB (nhập tay)</option>
                           {members.map((m) => (
                             <option key={m.id} value={m.id}>{m.name}</option>
                           ))}
                         </select>
+                        {player2Id === GUEST_PLAYER && (
+                          <input
+                            type="text"
+                            value={player2GuestName}
+                            onChange={(e) => { setPlayer2GuestName(e.target.value); setTeamFormError(null); }}
+                            placeholder="Nhập tên VĐV khách"
+                            className="mt-2 w-full bg-slate-800 border border-amber-500/60 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-amber-400"
+                          />
+                        )}
                       </div>
                     )}
                   </div>
+                  <p className="text-[11px] text-slate-500">
+                    VĐV khách ngoài CLB không được tính vào thống kê/leaderboard của CLB.
+                  </p>
 
                   <div className="flex justify-end">
                     <button
@@ -1083,13 +1133,13 @@ export const TournamentsView: React.FC = () => {
                       ) : (
                         <ul className="divide-y divide-slate-800/80">
                           {groupTeams.map((team) => {
-                            const player1 = members.find((m) => m.id === team.player1Id);
-                            const player2 = members.find((m) => m.id === team.player2Id);
+                            const player1 = members.find((m) => m.id === team.player1Id)?.name || team.player1Name;
+                            const player2 = members.find((m) => m.id === team.player2Id)?.name || team.player2Name;
                             return (
                               <li key={team.id} className="px-4 py-2.5 flex items-center justify-between gap-2 text-xs">
                                 <span className="font-semibold text-slate-100 truncate">{team.name}</span>
                                 <span className="text-slate-500 shrink-0 truncate max-w-[50%] text-right">
-                                  {[player1?.name, player2?.name].filter(Boolean).join(' & ') || '—'}
+                                  {[player1, player2].filter(Boolean).join(' & ') || '—'}
                                 </span>
                               </li>
                             );
