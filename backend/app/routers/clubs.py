@@ -1,16 +1,23 @@
+import hashlib
+import secrets
+from datetime import datetime, timedelta, timezone
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..database import get_db
-from ..models import Club
+from ..models import Club, ClubJoinToken
 from ..schemas import (
     ClubAuthMultipleOut,
     ClubAuthOut,
     ClubCreate,
     ClubLogin,
     ClubOut,
+    ClubPublicOut,
     ClubUpdate,
+    JoinTokenCreate,
+    JoinTokenVerify,
     ViewVerify,
     ViewVerifyBySlug,
 )
@@ -34,7 +41,18 @@ def _get_club(db: Session, club_id: int) -> Club:
     return club
 
 
-@router.get("", response_model=list[ClubOut])
+def _ensure_unique_slug(db: Session, clean_slug: str, exclude_club_id: int | None = None) -> None:
+    stmt = select(Club.id).where(Club.slug == clean_slug)
+    if exclude_club_id is not None:
+        stmt = stmt.where(Club.id != exclude_club_id)
+    if db.scalar(stmt) is not None:
+        raise HTTPException(
+            status_code=400,
+            detail="Slug này đã được sử dụng, vui lòng chọn slug khác.",
+        )
+
+
+@router.get("", response_model=list[ClubPublicOut])
 def list_clubs(db: Session = Depends(get_db)):
     return db.scalars(select(Club).order_by(Club.id)).all()
 
@@ -62,12 +80,10 @@ def create_club_record(db: Session, payload: ClubCreate) -> Club:
             detail="Mật khẩu CLB (xem trang) và Mật khẩu Admin phải khác nhau để đảm bảo bảo mật",
         )
 
+    sport = str(payload.sport or "").strip() or "Cầu lông"
+    region = str(payload.region or "").strip()
     clean_slug = slugify(payload.slug or payload.name) or f"clb-{int(vietnam_today().strftime('%Y%m%d'))}"
-    if db.scalar(select(Club.id).where(Club.slug == clean_slug)) is not None:
-        raise HTTPException(
-            status_code=400,
-            detail="Slug này đã được sử dụng, vui lòng chọn slug khác.",
-        )
+    _ensure_unique_slug(db, clean_slug)
 
     club = Club(
         name=payload.name.strip(),
@@ -78,6 +94,8 @@ def create_club_record(db: Session, payload: ClubCreate) -> Club:
         view_password_hash=hash_password(view_password),
         description=payload.description or "",
         location=payload.location or "",
+        sport=sport,
+        region=region,
         default_loss_fee_per_player=int(payload.default_loss_fee_per_player or 20000),
         currency=payload.currency or "VND",
     )
@@ -94,7 +112,7 @@ def create_club(payload: ClubCreate, db: Session = Depends(get_db)):
     return ClubAuthOut(club=ClubOut.model_validate(club), admin_token=token)
 
 
-@router.get("/slug/{slug}", response_model=ClubOut)
+@router.get("/slug/{slug}", response_model=ClubPublicOut)
 def get_club_by_slug(slug: str, db: Session = Depends(get_db)):
     club = db.scalar(select(Club).where(Club.slug == slug.strip().lower()))
     if club is None:
@@ -148,7 +166,7 @@ def verify_view_by_slug(payload: ViewVerifyBySlug, db: Session = Depends(get_db)
 
     return {
         "success": True,
-        "club": ClubOut.model_validate(club),
+        "club": ClubPublicOut.model_validate(club),
         "viewToken": create_club_view_token(club.id),
     }
 
@@ -188,6 +206,116 @@ def verify_view(club_id: int, payload: ViewVerify, db: Session = Depends(get_db)
     return {"success": True, "viewToken": create_club_view_token(club.id)}
 
 
+@router.post("/{club_id}/join-tokens", response_model=dict, status_code=201)
+def create_join_token(
+    club_id: int,
+    payload: JoinTokenCreate,
+    db: Session = Depends(get_db),
+    admin: dict = Depends(require_club_admin),
+):
+    """Create a revocable, expiring one-tap join token (password is never embedded)."""
+    club = _get_club(db, club_id)
+    ttl = max(5, min(int(payload.ttl_minutes or 60), 24 * 60))
+    raw_token = secrets.token_urlsafe(24)
+    token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+    now = datetime.now(timezone.utc)
+    record = ClubJoinToken(
+        club_id=club.id,
+        token_hash=token_hash,
+        expires_at=now + timedelta(minutes=ttl),
+        created_by=admin.get("username") or club.admin_username or "admin",
+        created_at=now,
+    )
+    db.add(record)
+    db.commit()
+    db.refresh(record)
+    return {
+        "id": record.id,
+        "token": raw_token,
+        "expiresAt": record.expires_at.isoformat(),
+        "expiresInMinutes": ttl,
+    }
+
+
+@router.get("/{club_id}/join-tokens")
+def list_join_tokens(
+    club_id: int,
+    db: Session = Depends(get_db),
+    _admin: dict = Depends(require_club_admin),
+):
+    _get_club(db, club_id)
+    now = datetime.now(timezone.utc)
+    rows = db.scalars(
+        select(ClubJoinToken)
+        .where(ClubJoinToken.club_id == club_id)
+        .order_by(ClubJoinToken.id.desc())
+        .limit(30)
+    ).all()
+    return [
+        {
+            "id": row.id,
+            "expiresAt": row.expires_at.isoformat(),
+            "revokedAt": row.revoked_at.isoformat() if row.revoked_at else None,
+            "createdAt": row.created_at.isoformat(),
+            "createdBy": row.created_by,
+            "active": row.revoked_at is None and row.expires_at > now,
+        }
+        for row in rows
+    ]
+
+
+@router.delete("/{club_id}/join-tokens/{token_id}")
+def revoke_join_token(
+    club_id: int,
+    token_id: int,
+    db: Session = Depends(get_db),
+    _admin: dict = Depends(require_club_admin),
+):
+    _get_club(db, club_id)
+    row = db.scalar(
+        select(ClubJoinToken).where(
+            ClubJoinToken.id == token_id,
+            ClubJoinToken.club_id == club_id,
+        )
+    )
+    if row is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy mã QR vào nhanh")
+    if row.revoked_at is None:
+        row.revoked_at = datetime.now(timezone.utc)
+        db.commit()
+    return {"success": True, "message": "Đã thu hồi mã QR vào nhanh"}
+
+
+@router.post("/{club_id}/verify-join-token")
+def verify_join_token(club_id: int, payload: JoinTokenVerify, db: Session = Depends(get_db)):
+    club = _get_club(db, club_id)
+    raw_token = (payload.token or "").strip()
+    if not raw_token:
+        raise HTTPException(status_code=400, detail="Thiếu mã vào nhanh")
+    token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+    row = db.scalar(
+        select(ClubJoinToken).where(
+            ClubJoinToken.club_id == club.id,
+            ClubJoinToken.token_hash == token_hash,
+        )
+    )
+    now = datetime.now(timezone.utc)
+    if row is None or row.revoked_at is not None or row.expires_at <= now:
+        raise HTTPException(
+            status_code=401,
+            detail="Mã QR đã hết hạn hoặc đã bị thu hồi. Vui lòng nhập mật khẩu CLB hoặc xin mã mới.",
+        )
+    return {
+        "success": True,
+        "viewToken": create_club_view_token(
+            club.id,
+            join_token_id=row.id,
+            expires_ms=int(row.expires_at.timestamp() * 1000),
+        ),
+        "expiresAt": row.expires_at.isoformat(),
+    }
+
+
 @router.put("/{club_id}", response_model=ClubOut)
 def update_club(
     club_id: int,
@@ -205,9 +333,16 @@ def update_club(
             raise HTTPException(status_code=400, detail="Mật khẩu CLB phải khác mật khẩu Admin")
         club.view_password_hash = hash_password(clean_password)
 
-    for field in ("name", "description", "location", "phone"):
+    if data.get("slug") is not None and str(data["slug"]).strip():
+        clean_slug = slugify(str(data["slug"]).strip())
+        if not clean_slug:
+            raise HTTPException(status_code=400, detail="Slug không hợp lệ")
+        _ensure_unique_slug(db, clean_slug, exclude_club_id=club.id)
+        club.slug = clean_slug
+
+    for field in ("name", "description", "location", "phone", "sport", "region"):
         if field in data and data[field] is not None:
-            setattr(club, field, data[field])
+            setattr(club, field, str(data[field]).strip() if field in ("sport", "region") else data[field])
     if data.get("default_loss_fee_per_player") is not None:
         club.default_loss_fee_per_player = int(data["default_loss_fee_per_player"])
 

@@ -1,14 +1,17 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..database import get_db
 from ..models import Club, Member
 from ..schemas import MemberCreate, MemberOut, MemberUpdate
-from ..security import require_club_admin
+from ..security import require_club_access, require_club_admin
 from ..services import recompute_member_stats
 
 router = APIRouter(prefix="/clubs/{club_id}/members", tags=["members"])
+
+VALID_LEVELS = {"", "A", "B", "C", "D"}
+VALID_GENDERS = {"", "male", "female", "other"}
 
 
 def _ensure_club(db: Session, club_id: int) -> None:
@@ -16,9 +19,24 @@ def _ensure_club(db: Session, club_id: int) -> None:
         raise HTTPException(status_code=404, detail="Không tìm thấy câu lạc bộ")
 
 
+def _normalize_level(value: str | None) -> str:
+    level = str(value or "").strip().upper()
+    if level not in VALID_LEVELS:
+        raise HTTPException(status_code=400, detail="Trình độ chỉ nhận A, B, C hoặc D")
+    return level
+
+
+def _normalize_gender(value: str | None) -> str:
+    gender = str(value or "").strip().lower()
+    if gender not in VALID_GENDERS:
+        raise HTTPException(status_code=400, detail="Giới tính chỉ nhận male, female hoặc other")
+    return gender
+
+
 @router.get("", response_model=list[MemberOut])
-def list_members(club_id: int, db: Session = Depends(get_db)):
+def list_members(club_id: int, request: Request, db: Session = Depends(get_db)):
     _ensure_club(db, club_id)
+    require_club_access(request, club_id, db)
     recompute_member_stats(db, club_id)
     return db.scalars(
         select(Member)
@@ -47,6 +65,8 @@ def create_member(
         avatar_url=payload.avatar_url,
         skill_level=payload.skill_level or "intermediate",
         dominant_hand=payload.dominant_hand or "right",
+        level=_normalize_level(payload.level),
+        gender=_normalize_gender(payload.gender),
         is_active=True,
     )
     db.add(member)
@@ -77,6 +97,10 @@ def update_member(
     for field in ("nickname", "phone", "avatar_url", "skill_level", "dominant_hand"):
         if field in data and data[field] is not None:
             setattr(member, field, data[field])
+    if "level" in data and data["level"] is not None:
+        member.level = _normalize_level(data["level"])
+    if "gender" in data and data["gender"] is not None:
+        member.gender = _normalize_gender(data["gender"])
     if "date_of_birth" in data:
         member.date_of_birth = data["date_of_birth"] or None
     if data.get("is_active") is not None:

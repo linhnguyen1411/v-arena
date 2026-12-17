@@ -1,6 +1,7 @@
 import React from 'react';
 import { Club } from '../types/index.ts';
 import { BrandLogo } from './BrandLogo.tsx';
+import { SITE } from '../config/site.ts';
 
 interface FooterProps {
   activeClub?: Club | null;
@@ -34,52 +35,56 @@ export const Footer: React.FC<FooterProps> = ({ activeClub, onGoHome }) => {
               )}
             </div>
             <p className="text-[11px] text-slate-400">
-              <strong className="text-slate-200">ZUKATEK</strong> — Đội ngũ phát triển sản phẩm số cho cá nhân, nhóm và doanh nghiệp.{' '}
-              <span className="text-emerald-400/90 italic">Build Simple. Grow Beyond.</span>
+              <strong className="text-slate-200">{SITE.brandName}</strong> — Sản phẩm tiện ích số của{' '}
+              <strong className="text-slate-200">{SITE.brandOwner}</strong>.{' '}
+              <span className="text-emerald-400/90 italic">Kiến tạo giá trị sống, từ ngôi nhà đến cuộc sống mỗi ngày.</span>
             </p>
+            {SITE.hotline && (
+              <p className="text-[11px] text-slate-400">
+                Hotline:{' '}
+                <a
+                  href={`tel:${SITE.hotline.replace(/[^+\d]/g, '')}`}
+                  className="text-emerald-400 hover:text-emerald-300 font-semibold"
+                >
+                  {SITE.hotline}
+                </a>
+              </p>
+            )}
           </div>
 
-          {/* ZUKATEK Official Links */}
+          {/* House & Life Official Links */}
           <div className="flex flex-wrap items-center justify-center md:justify-end gap-x-5 gap-y-2 text-[11px] font-medium">
             <a
-              href="https://zukatek.com/"
+              href={SITE.ownerLinks.home}
               target="_blank"
               rel="noopener noreferrer"
               className="text-slate-300 hover:text-emerald-400 transition whitespace-nowrap"
             >
-              Về ZUKATEK
+              Về {SITE.brandOwner}
             </a>
             <a
-              href="https://zukatek.com/products"
+              href={SITE.ownerLinks.utilities}
               target="_blank"
               rel="noopener noreferrer"
               className="text-slate-300 hover:text-emerald-400 transition whitespace-nowrap"
             >
-              Sản phẩm
+              Tiện ích số
             </a>
             <a
-              href="https://zukatek.com/#team"
+              href={SITE.ownerLinks.zalo}
               target="_blank"
               rel="noopener noreferrer"
               className="text-slate-300 hover:text-emerald-400 transition whitespace-nowrap"
             >
-              Đội ngũ
+              Zalo
             </a>
             <a
-              href="https://zukatek.com/blog"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-slate-300 hover:text-emerald-400 transition whitespace-nowrap"
-            >
-              Blog
-            </a>
-            <a
-              href="https://zukatek.com/#contact"
+              href={SITE.ownerLinks.contact}
               target="_blank"
               rel="noopener noreferrer"
               className="text-emerald-400 hover:text-emerald-300 font-semibold transition whitespace-nowrap"
             >
-              Liên hệ tư vấn
+              Liên hệ {SITE.brandOwner}
             </a>
           </div>
         </div>
@@ -88,26 +93,26 @@ export const Footer: React.FC<FooterProps> = ({ activeClub, onGoHome }) => {
           <span>
             © 2026{' '}
             <a
-              href="https://zukatek.com/"
+              href={SITE.ownerLinks.home}
               target="_blank"
               rel="noopener noreferrer"
               className="text-emerald-400 hover:text-emerald-300 font-bold transition"
             >
-              ZUKATEK
+              {SITE.brandOwner}
             </a>
-            . Bản quyền thuộc ZUKATEK (
+            . Bản quyền thuộc {SITE.brandOwner} (
             <a
-              href="https://zukatek.com/"
+              href={SITE.ownerUrl}
               target="_blank"
               rel="noopener noreferrer"
               className="text-slate-400 hover:text-emerald-300 underline underline-offset-2 transition"
             >
-              https://zukatek.com/
+              {SITE.ownerUrl.replace(/^https?:\/\//, '')}
             </a>
             )
           </span>
           <span className="text-slate-500">
-            V-ARENA — Giữ Lửa Đam Mê · Chuẩn Hóa Mọi Sân Chơi
+            {SITE.brandName} — Sản phẩm tiện ích số của {SITE.brandOwner} · Giữ Lửa Đam Mê · Chuẩn Hóa Mọi Sân Chơi
           </span>
         </div>
       </div>

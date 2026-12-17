@@ -34,8 +34,28 @@ class ClubOut(ORMModel):
     logo_url: str | None = None
     default_loss_fee_per_player: int
     currency: str
+    sport: str = "Cầu lông"
+    region: str = ""
     admin_username: str | None = None
     admin_uid: str | None = None
+    data_class: str = "real"
+    created_at: datetime
+
+
+class ClubPublicOut(ORMModel):
+    """Public club fields safe to expose without authentication (no phone/admin data)."""
+
+    id: int
+    name: str
+    slug: str
+    description: str | None = None
+    location: str | None = None
+    logo_url: str | None = None
+    default_loss_fee_per_player: int
+    currency: str
+    sport: str = "Cầu lông"
+    region: str = ""
+    data_class: str = "real"
     created_at: datetime
 
 
@@ -49,6 +69,8 @@ class MemberOut(ORMModel):
     avatar_url: str | None = None
     skill_level: str
     dominant_hand: str
+    level: str = ""
+    gender: str = ""
     is_active: bool
     total_matches: int
     total_wins: int
@@ -81,6 +103,16 @@ class MatchOut(ORMModel):
     recorded_by: str | None = None
     played_at: datetime
     created_at: datetime
+    expected_fund: int = 0
+    missing_fund: int = 0
+
+
+class MatchListOut(ResponseModel):
+    items: list[MatchOut]
+    total: int
+    incomplete_count: int
+    page: int
+    page_size: int
 
 
 class TransactionOut(ORMModel):
@@ -132,6 +164,9 @@ class TournamentTeamOut(ORMModel):
     player2_id: int | None = None
     player1_name: str | None = None
     player2_name: str | None = None
+    level: str = ""
+    gender: str = ""
+    is_pending: bool = False
     points: int
     matches_played: int
     matches_won: int
@@ -215,15 +250,20 @@ class ClubCreate(InputModel):
     phone: str
     description: str = ""
     location: str = ""
+    sport: str = "Cầu lông"
+    region: str = ""
     default_loss_fee_per_player: int = 20000
     currency: str = "VND"
 
 
 class ClubUpdate(InputModel):
     name: str | None = None
+    slug: str | None = None
     description: str | None = None
     location: str | None = None
     phone: str | None = None
+    sport: str | None = None
+    region: str | None = None
     default_loss_fee_per_player: int | None = None
     view_password: str | None = None
 
@@ -256,6 +296,8 @@ class MemberCreate(InputModel):
     avatar_url: str | None = None
     skill_level: str = "intermediate"
     dominant_hand: str = "right"
+    level: str = ""
+    gender: str = ""
 
 
 class MemberUpdate(InputModel):
@@ -266,6 +308,8 @@ class MemberUpdate(InputModel):
     avatar_url: str | None = None
     skill_level: str | None = None
     dominant_hand: str | None = None
+    level: str | None = None
+    gender: str | None = None
     is_active: bool | None = None
 
 
@@ -313,6 +357,9 @@ class TournamentTeamCreate(InputModel):
     player2_id: int | None = None
     player1_name: str | None = Field(default=None, max_length=200)
     player2_name: str | None = Field(default=None, max_length=200)
+    level: str = ""
+    gender: str = ""
+    is_pending: bool = False
 
 
 class TournamentMatchCreate(InputModel):
@@ -412,3 +459,79 @@ class SuperOverviewOut(ResponseModel):
     clubs: list[SuperClubRow]
     recent_matches: list[SuperRecentMatch]
     recent_transactions: list[SuperRecentTransaction]
+
+
+class PublicStatsOut(ResponseModel):
+    club_count: int
+    member_count: int
+    match_count: int
+    tournament_count: int
+    total_fund_collected: int
+    demo_club_count: int
+
+
+class JoinTokenCreate(InputModel):
+    ttl_minutes: int = 60
+
+
+class JoinTokenOut(ResponseModel):
+    id: int = 0
+    token: str = ""
+    expires_at: datetime | None = None
+    expires_in_minutes: int = 0
+
+
+class JoinTokenVerify(InputModel):
+    token: str
+
+
+class JoinTokenRevoke(InputModel):
+    token_id: int
+
+
+class SuperAccessLogCreate(InputModel):
+    mode: str = "view"
+
+
+class AuditLogOut(ORMModel):
+    id: int
+    actor: str
+    role: str
+    action: str
+    club_id: int | None = None
+    details: str | None = None
+    created_at: datetime
+
+
+class ImportFileRequest(InputModel):
+    filename: str | None = None
+    text: str | None = None
+    base64_content: str | None = None
+    group_count: int | None = None
+    mode: str = "balanced"
+
+
+class ImportPlayerIn(InputModel):
+    name: str
+    gender: str = ""
+    level: str = ""
+    phone: str | None = None
+    member_id: int | None = None
+
+
+class ImportTeamIn(InputModel):
+    name: str = ""
+    level: str = ""
+    gender: str = ""
+    is_pending: bool = False
+    player1: ImportPlayerIn | None = None
+    player2: ImportPlayerIn | None = None
+
+
+class ImportGroupIn(InputModel):
+    name: str = ""
+    teams: list[ImportTeamIn] = Field(default_factory=list)
+
+
+class ImportSaveRequest(InputModel):
+    groups: list[ImportGroupIn] = Field(default_factory=list)

@@ -19,10 +19,16 @@ interface AuthContextType {
   clubViewSessions: Record<number, string>;
   setClubViewSession: (clubId: number, token: string) => void;
   clearClubViewSession: (clubId: number) => void;
+  getViewTokenForClub: (clubId?: number) => string | undefined;
+  getAccessTokenForClub: (clubId?: number) => string | undefined;
   hasViewAccessToClub: (clubId?: number) => boolean;
   superSession: SuperAdminSession | null;
   setSuperSession: (username: string, token: string) => void;
   clearSuperSession: () => void;
+  getSuperToken: () => string | undefined;
+  clubAccessErrors: Record<number, string>;
+  handleClubAccessError: (clubId: number, error: any) => void;
+  clearClubAccessError: (clubId: number) => void;
 }
 
 const STORAGE_KEY = 'vbadminton_club_admin_sessions';
@@ -38,10 +44,16 @@ const AuthContext = createContext<AuthContextType>({
   clubViewSessions: {},
   setClubViewSession: () => {},
   clearClubViewSession: () => {},
+  getViewTokenForClub: () => undefined,
+  getAccessTokenForClub: () => undefined,
   hasViewAccessToClub: () => false,
   superSession: null,
   setSuperSession: () => {},
   clearSuperSession: () => {},
+  getSuperToken: () => undefined,
+  clubAccessErrors: {},
+  handleClubAccessError: () => {},
+  clearClubAccessError: () => {},
 });
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -61,6 +73,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return {};
     }
   });
+  const [clubAccessErrors, setClubAccessErrors] = useState<Record<number, string>>({});
   const [superSession, setSuperSessionState] = useState<SuperAdminSession | null>(() => {
     try {
       const saved = localStorage.getItem(SUPER_STORAGE_KEY);
@@ -150,10 +163,56 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return Boolean(clubId && clubSessions[clubId]?.token);
   };
 
+  const getViewTokenForClub = (clubId?: number): string | undefined => {
+    if (clubId && clubViewSessions[clubId]) {
+      return clubViewSessions[clubId];
+    }
+    return undefined;
+  };
+
+  const getSuperToken = (): string | undefined => superSession?.token;
+
+  const getAccessTokenForClub = (clubId?: number): string | undefined => {
+    if (!clubId) return undefined;
+    return (
+      clubSessions[clubId]?.token ||
+      clubViewSessions[clubId] ||
+      superSession?.token ||
+      undefined
+    );
+  };
+
+  const clearClubAccessError = (clubId: number) => {
+    setClubAccessErrors((current) => {
+      if (!(clubId in current)) return current;
+      const next = { ...current };
+      delete next[clubId];
+      return next;
+    });
+  };
+
+  const handleClubAccessError = (clubId: number, error: any) => {
+    if (error?.status !== 401) return;
+    if (clubSessions[clubId]?.token) {
+      clearClubAdminSession(clubId);
+    } else if (clubViewSessions[clubId]) {
+      clearClubViewSession(clubId);
+    } else if (superSession?.token) {
+      clearSuperSession();
+    }
+    setClubAccessErrors((current) => ({
+      ...current,
+      [clubId]:
+        error?.message ||
+        'Phiên truy cập đã hết hạn. Vui lòng nhập lại mật khẩu CLB hoặc đăng nhập lại.',
+    }));
+  };
+
   const hasViewAccessToClub = (clubId?: number): boolean => {
     if (!clubId) return false;
     if (isAdminOfClub(clubId)) return true;
-    return Boolean(clubViewSessions[clubId]);
+    if (clubViewSessions[clubId]) return true;
+    return Boolean(superSession?.token);
   };
 
   return (
@@ -167,10 +226,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         clubViewSessions,
         setClubViewSession,
         clearClubViewSession,
+        getViewTokenForClub,
+        getAccessTokenForClub,
         hasViewAccessToClub,
         superSession,
         setSuperSession,
         clearSuperSession,
+        getSuperToken,
+        clubAccessErrors,
+        handleClubAccessError,
+        clearClubAccessError,
       }}
     >
       {children}

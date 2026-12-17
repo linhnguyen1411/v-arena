@@ -32,6 +32,10 @@ function getSlugFromPath(): string {
   return segment;
 }
 
+function notifyPathChange() {
+  window.dispatchEvent(new Event('varena:pathchange'));
+}
+
 export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [clubs, setClubs] = useState<Club[]>([]);
   const [activeClub, setActiveClubState] = useState<Club | null>(null);
@@ -45,6 +49,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const targetPath = `/${club.slug}`;
       if (window.location.pathname !== targetPath) {
         window.history.pushState(null, '', targetPath);
+        notifyPathChange();
       }
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
@@ -55,6 +60,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setActiveClubState(null);
     if (window.location.pathname !== '/') {
       window.history.pushState(null, '', '/');
+      notifyPathChange();
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);

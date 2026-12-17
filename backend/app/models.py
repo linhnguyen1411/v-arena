@@ -69,11 +69,40 @@ class Club(Base):
     logo_url: Mapped[str | None] = mapped_column(Text)
     default_loss_fee_per_player: Mapped[int] = mapped_column(Integer, default=20000, nullable=False)
     currency: Mapped[str] = mapped_column(String(10), default="VND", nullable=False)
+    sport: Mapped[str] = mapped_column(String(50), default="Cầu lông", nullable=False)
+    region: Mapped[str] = mapped_column(String(120), default="", nullable=False)
     admin_username: Mapped[str | None] = mapped_column(String(100))
     admin_password_hash: Mapped[str | None] = mapped_column(Text)
     view_password_hash: Mapped[str | None] = mapped_column(Text)
     admin_uid: Mapped[str | None] = mapped_column(String(128))
+    data_class: Mapped[str] = mapped_column(String(20), default="real", nullable=False)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+
+
+class ClubJoinToken(Base):
+    __tablename__ = "club_join_tokens"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    club_id: Mapped[int] = mapped_column(
+        ForeignKey("clubs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    created_by: Mapped[str | None] = mapped_column(String(100))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    actor: Mapped[str] = mapped_column(String(100), nullable=False)
+    role: Mapped[str] = mapped_column(String(30), nullable=False)
+    action: Mapped[str] = mapped_column(String(80), nullable=False, index=True)
+    club_id: Mapped[int | None] = mapped_column(Integer)
+    details: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False, index=True)
 
 
 class Member(Base):
@@ -90,6 +119,8 @@ class Member(Base):
     avatar_url: Mapped[str | None] = mapped_column(Text)
     skill_level: Mapped[str] = mapped_column(String(20), default="intermediate", nullable=False)
     dominant_hand: Mapped[str] = mapped_column(String(10), default="right", nullable=False)
+    level: Mapped[str] = mapped_column(String(2), default="", nullable=False)
+    gender: Mapped[str] = mapped_column(String(10), default="", nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     total_matches: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     total_wins: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
@@ -147,6 +178,9 @@ class TournamentTeam(Base):
     player2_id: Mapped[int | None] = mapped_column(ForeignKey("members.id", ondelete="SET NULL"))
     player1_name: Mapped[str | None] = mapped_column(String(200))
     player2_name: Mapped[str | None] = mapped_column(String(200))
+    level: Mapped[str] = mapped_column(String(20), default="", nullable=False)
+    gender: Mapped[str] = mapped_column(String(20), default="", nullable=False)
+    is_pending: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     points: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     matches_played: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     matches_won: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
@@ -188,6 +222,15 @@ class Match(Base):
     recorded_by: Mapped[str | None] = mapped_column(String(255))
     played_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False, index=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+
+    @property
+    def expected_fund(self) -> int:
+        loser_count = 2 if self.match_type == "doubles" else 1
+        return int(self.loss_fee_per_player or 0) * loser_count
+
+    @property
+    def missing_fund(self) -> int:
+        return max(0, self.expected_fund - int(self.total_fund_collected or 0))
 
 
 class TournamentMatch(Base):
@@ -238,3 +281,39 @@ class Transaction(Base):
     date: Mapped[str] = mapped_column(String(10), nullable=False, index=True)
     recorded_by: Mapped[str | None] = mapped_column(String(255))
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+
+
+class SatelliteEvent(Base):
+    __tablename__ = "satellite_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    event_id: Mapped[str] = mapped_column(String(128), unique=True, nullable=False, index=True)
+    event_name: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    service_key: Mapped[str] = mapped_column(String(32), default="varena", nullable=False)
+    page: Mapped[str | None] = mapped_column(String(512))
+    screen: Mapped[str | None] = mapped_column(String(128))
+    source: Mapped[str | None] = mapped_column(String(64))
+    channel: Mapped[str | None] = mapped_column(String(64))
+    utm_source: Mapped[str | None] = mapped_column(String(128))
+    utm_medium: Mapped[str | None] = mapped_column(String(128))
+    utm_campaign: Mapped[str | None] = mapped_column(String(128))
+    utm_content: Mapped[str | None] = mapped_column(String(128))
+    utm_term: Mapped[str | None] = mapped_column(String(128))
+    device_class: Mapped[str | None] = mapped_column(String(32))
+    client_timestamp: Mapped[str | None] = mapped_column(String(40))
+    session_id: Mapped[str | None] = mapped_column(String(128))
+    visitor_id: Mapped[str | None] = mapped_column(String(128))
+    metadata_json: Mapped[str | None] = mapped_column(Text)
+    is_test: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    test_reasons: Mapped[str | None] = mapped_column(Text)
+    delivery_state: Mapped[str] = mapped_column(String(32), default="accepted", nullable=False)
+    delivery_note: Mapped[str | None] = mapped_column(Text)
+    received_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False, index=True)
+
+
+class ServiceRuntimeConfig(Base):
+    __tablename__ = "service_runtime_config"
+
+    key: Mapped[str] = mapped_column(String(120), primary_key=True)
+    value_json: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)

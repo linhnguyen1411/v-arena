@@ -273,7 +273,7 @@ export const AdminCMSView: React.FC<AdminCMSViewProps> = ({
                   disabled={!isClubAdmin}
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
-                  placeholder="0901234567"
+                  placeholder="Nhập số điện thoại liên hệ"
                   className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-emerald-500 disabled:opacity-60"
                 />
               </div>

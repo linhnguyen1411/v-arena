@@ -4,12 +4,15 @@ export interface Club {
   slug: string;
   description: string | null;
   location: string | null;
-  phone: string | null;
+  phone?: string | null;
   logoUrl: string | null;
   defaultLossFeePerPlayer: number;
   currency: string;
-  adminUsername: string | null;
-  adminUid: string | null;
+  sport: string;
+  region: string;
+  adminUsername?: string | null;
+  adminUid?: string | null;
+  dataClass: string;
   createdAt: string;
 }
 
@@ -23,6 +26,8 @@ export interface Member {
   avatarUrl: string | null;
   skillLevel: 'beginner' | 'intermediate' | 'advanced' | 'pro';
   dominantHand: 'left' | 'right';
+  level: string;
+  gender: string;
   isActive: boolean;
   totalMatches: number;
   totalWins: number;
@@ -55,6 +60,16 @@ export interface Match {
   recordedBy: string | null;
   playedAt: string;
   createdAt: string;
+  expectedFund: number;
+  missingFund: number;
+}
+
+export interface MatchListOut {
+  items: Match[];
+  total: number;
+  incompleteCount: number;
+  page: number;
+  pageSize: number;
 }
 
 export interface Transaction {
@@ -79,7 +94,7 @@ export interface Tournament {
   sport: string | null;
   format: 'round_robin' | 'group_stage_knockout' | 'knockout';
   matchType: 'singles' | 'doubles';
-  status: 'draft' | 'ongoing' | 'completed';
+  status: 'draft' | 'scheduled' | 'ongoing' | 'completed';
   prizePool: string | null;
   championTeam: string | null;
   runnerUpTeam: string | null;
@@ -106,6 +121,9 @@ export interface TournamentTeam {
   player2Id: number | null;
   player1Name: string | null;
   player2Name: string | null;
+  level: string;
+  gender: string;
+  isPending: boolean;
   points: number;
   matchesPlayed: number;
   matchesWon: number;
@@ -130,6 +148,108 @@ export interface TournamentMatch {
   status: 'pending' | 'completed';
   orderIndex: number;
   scheduledAt: string | null;
+  createdAt: string;
+}
+
+export interface ImportPlayer {
+  name: string;
+  level: string;
+  gender: string;
+  phone?: string | null;
+  memberId?: number | null;
+}
+
+export interface ImportTeam {
+  name: string;
+  level: string;
+  gender: string;
+  isPending: boolean;
+  strength: number;
+  player1: ImportPlayer;
+  player2: ImportPlayer | null;
+}
+
+export interface ImportGroup {
+  name: string;
+  teams: ImportTeam[];
+}
+
+export interface ImportPreview {
+  totalPlayers: number;
+  teamCount: number;
+  pendingTeamCount: number;
+  groupCount: number;
+  maxGroups: number;
+  mode: string;
+  levelSummary: Record<string, number>;
+  genderSummary: Record<string, number>;
+  groups: ImportGroup[];
+  warnings: string[];
+}
+
+export interface ImportSaveGroupInput {
+  name: string;
+  teams: Array<{
+    name: string;
+    level: string;
+    gender: string;
+    isPending: boolean;
+    player1: { name: string; level: string; gender: string; phone?: string | null; memberId?: number | null } | null;
+    player2: { name: string; level: string; gender: string; phone?: string | null; memberId?: number | null } | null;
+  }>;
+}
+
+export interface ImportSaveResult {
+  success: boolean;
+  createdGroups: number;
+  createdTeams: number;
+  pendingTeamCount: number;
+  message: string;
+}
+
+export interface PublicStats {
+  clubCount: number;
+  memberCount: number;
+  matchCount: number;
+  tournamentCount: number;
+  totalFundCollected: number;
+  demoClubCount: number;
+}
+
+export interface PublicConfig {
+  maxTournamentGroups: number;
+  maxKnockoutTeams: number;
+}
+
+export interface JoinTokenCreated {
+  id: number;
+  token: string;
+  expiresAt: string;
+  expiresInMinutes: number;
+}
+
+export interface JoinTokenRow {
+  id: number;
+  expiresAt: string;
+  revokedAt: string | null;
+  createdAt: string;
+  createdBy: string;
+  active: boolean;
+}
+
+export interface JoinTokenVerifyResult {
+  success: boolean;
+  viewToken: string;
+  expiresAt: string;
+}
+
+export interface AuditLogRow {
+  id: number;
+  actor: string;
+  role: string;
+  action: string;
+  clubId: number | null;
+  details: string | null;
   createdAt: string;
 }
 

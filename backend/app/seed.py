@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import calendar
+import os
 import random
 from datetime import date, datetime, timedelta, timezone
 from itertools import combinations
@@ -25,6 +26,19 @@ from .services import recompute_tournament_team_stats
 
 SKILL_RATING = {"beginner": 1, "intermediate": 2, "advanced": 3, "pro": 4}
 MEMBER_SEED = 20261113
+
+
+def _seed_passwords() -> tuple[str, str]:
+    admin_password = os.getenv("VARENA_DEMO_ADMIN_PASSWORD", "")
+    view_password = os.getenv("VARENA_DEMO_VIEW_PASSWORD", "")
+    if not admin_password or not view_password:
+        raise RuntimeError(
+            "Seed dữ liệu demo cần đặt biến môi trường VARENA_DEMO_ADMIN_PASSWORD và "
+            "VARENA_DEMO_VIEW_PASSWORD. Không có mật khẩu mặc định nào được mang trong mã nguồn."
+        )
+    if admin_password == view_password:
+        raise RuntimeError("VARENA_DEMO_ADMIN_PASSWORD và VARENA_DEMO_VIEW_PASSWORD phải khác nhau.")
+    return admin_password, view_password
 
 
 def _team_label(members: list[Member]) -> str:
@@ -77,6 +91,7 @@ def _club(
         admin_username=admin_username,
         admin_password_hash=hash_password(admin_password),
         view_password_hash=hash_password(view_password),
+        data_class="demo",
         created_at=datetime.now(timezone.utc) - timedelta(days=created_days_ago),
     )
     db.add(club)
@@ -417,7 +432,7 @@ def _rank_group(teams: list[TournamentTeam]) -> list[TournamentTeam]:
     )
 
 
-def _seed_main_club(db: Session, rng: random.Random) -> Club:
+def _seed_main_club(db: Session, rng: random.Random, admin_password: str, view_password: str) -> Club:
     club = _club(
         db,
         name="V-ARENA Cầu Lông Quận 7",
@@ -426,8 +441,8 @@ def _seed_main_club(db: Session, rng: random.Random) -> Club:
         location="Sân Cầu Lông Phú Mỹ Hưng, Quận 7, TP. Hồ Chí Minh",
         phone="0909 123 456",
         admin_username="arena",
-        admin_password="arena123",
-        view_password="xem2026",
+        admin_password=admin_password,
+        view_password=view_password,
         fee=20_000,
         created_days_ago=210,
     )
@@ -737,7 +752,7 @@ def _seed_main_club(db: Session, rng: random.Random) -> Club:
     return club
 
 
-def _seed_secondary_clubs(db: Session, rng: random.Random) -> None:
+def _seed_secondary_clubs(db: Session, rng: random.Random, admin_password: str, view_password: str) -> None:
     today = vietnam_today()
     now = datetime.now(timezone.utc)
 
@@ -749,8 +764,8 @@ def _seed_secondary_clubs(db: Session, rng: random.Random) -> None:
         location="Nhà thi đấu Kỳ Hòa, Quận 10, TP. Hồ Chí Minh",
         phone="0938 222 111",
         admin_username="binhthanh",
-        admin_password="bt123",
-        view_password="xem2026",
+        admin_password=admin_password,
+        view_password=view_password,
         fee=15_000,
         created_days_ago=160,
     )
@@ -871,8 +886,8 @@ def _seed_secondary_clubs(db: Session, rng: random.Random) -> None:
         location="Khu Công Nghệ Cao, Thủ Đức, TP. Hồ Chí Minh",
         phone="0977 333 222",
         admin_username="thuduc",
-        admin_password="td123",
-        view_password="xem2026",
+        admin_password=admin_password,
+        view_password=view_password,
         fee=10_000,
         created_days_ago=90,
     )
@@ -980,9 +995,10 @@ def seed_database(db: Session, *, reset: bool = False) -> bool:
     if db.scalar(select(func.count(Club.id))) > 0:
         return False
 
+    admin_password, view_password = _seed_passwords()
     rng = random.Random(MEMBER_SEED)
-    _seed_main_club(db, rng)
-    _seed_secondary_clubs(db, rng)
+    _seed_main_club(db, rng, admin_password, view_password)
+    _seed_secondary_clubs(db, rng, admin_password, view_password)
     db.commit()
     return True
 

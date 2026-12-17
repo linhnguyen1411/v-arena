@@ -1,20 +1,21 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..database import get_db
 from ..models import Club, Transaction
 from ..schemas import FundReportOut, TransactionCreate, TransactionOut
-from ..security import require_club_admin, vietnam_today
+from ..security import require_club_access, require_club_admin, vietnam_today
 from ..services import compute_fund_report
 
 router = APIRouter(prefix="/clubs/{club_id}", tags=["funds"])
 
 
 @router.get("/fund-report", response_model=FundReportOut)
-def fund_report(club_id: int, db: Session = Depends(get_db)):
+def fund_report(club_id: int, request: Request, db: Session = Depends(get_db)):
     if db.get(Club, club_id) is None:
         raise HTTPException(status_code=404, detail="Không tìm thấy câu lạc bộ")
+    require_club_access(request, club_id, db)
     return compute_fund_report(db, club_id)
 
 

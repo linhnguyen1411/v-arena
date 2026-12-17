@@ -1,11 +1,16 @@
-from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import delete as sa_delete, select
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from sqlalchemy import delete as sa_delete, func, select
 from sqlalchemy.orm import Session
 
 from ..database import get_db
 from ..models import Club, Match, Member, Transaction, utcnow
-from ..schemas import MatchCreate, MatchOut
-from ..security import format_thousands, require_club_admin, vietnam_today
+from ..schemas import MatchCreate, MatchListOut, MatchOut
+from ..security import (
+    format_thousands,
+    require_club_access,
+    require_club_admin,
+    vietnam_today,
+)
 
 router = APIRouter(prefix="/clubs/{club_id}/matches", tags=["matches"])
 
@@ -50,14 +55,34 @@ def _revert_member_stats(db: Session, club_id: int, player_ids: list[int | None]
             member.total_fund_contributed = max(0, member.total_fund_contributed - fee)
 
 
-@router.get("", response_model=list[MatchOut])
-def list_matches(club_id: int, db: Session = Depends(get_db)):
-    return db.scalars(
+@router.get("", response_model=MatchListOut)
+def list_matches(
+    club_id: int,
+    request: Request,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=200),
+    db: Session = Depends(get_db),
+):
+    _get_club(db, club_id)
+    require_club_access(request, club_id, db)
+    total = int(
+        db.scalar(select(func.count(Match.id)).where(Match.club_id == club_id)) or 0
+    )
+    all_matches = db.scalars(
         select(Match)
         .where(Match.club_id == club_id)
         .order_by(Match.played_at.desc(), Match.id.desc())
-        .limit(50)
     ).all()
+    incomplete_count = sum(1 for match in all_matches if match.missing_fund > 0)
+    start = (page - 1) * page_size
+    page_items = all_matches[start : start + page_size]
+    return MatchListOut(
+        items=[MatchOut.model_validate(item) for item in page_items],
+        total=total,
+        incomplete_count=incomplete_count,
+        page=page,
+        page_size=page_size,
+    )
 
 
 @router.post("", response_model=MatchOut, status_code=201)

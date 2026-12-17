@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext.tsx';
+import { useClub } from '../context/ClubContext.tsx';
 import { api } from '../services/api.ts';
 import { BrandLogo } from './BrandLogo.tsx';
-import { SuperClubRow, SuperOverview } from '../types/index.ts';
+import { ClubCreateFields } from './ClubCreateFields.tsx';
+import { AuditLogRow, SuperClubRow, SuperOverview } from '../types/index.ts';
 import {
   AlertTriangle,
   Building2,
@@ -10,6 +12,7 @@ import {
   CircleDollarSign,
   Eye,
   EyeOff,
+  History,
   Home,
   KeyRound,
   Loader2,
@@ -24,6 +27,12 @@ import {
   Wallet,
   Zap,
 } from 'lucide-react';
+import {
+  ClubCreateFormValues,
+  buildClubCreatePayload,
+  emptyClubCreateForm,
+  validateClubCreateForm,
+} from '../lib/club-form.ts';
 
 const formatMoney = (value: number) => `${Math.round(value).toLocaleString('vi-VN')}đ`;
 
@@ -41,30 +50,18 @@ const formatDateTime = (value: string) => {
   }
 };
 
-interface CreateClubForm {
-  name: string;
-  phone: string;
-  adminUsername: string;
-  adminPassword: string;
-  viewPassword: string;
-  description: string;
-  location: string;
-  defaultLossFeePerPlayer: number;
-}
-
-const emptyCreateForm: CreateClubForm = {
-  name: '',
-  phone: '',
-  adminUsername: '',
-  adminPassword: '',
-  viewPassword: '',
-  description: '',
-  location: '',
-  defaultLossFeePerPlayer: 20000,
+const AUDIT_ACTION_LABELS: Record<string, string> = {
+  super_login: 'Đăng nhập Super Admin',
+  super_view_club: 'Xem trang CLB',
+  super_impersonate_club: 'Vào CLB với quyền Admin',
+  super_create_club: 'Tạo CLB mới',
+  super_update_club_credentials: 'Cập nhật tài khoản CLB',
+  super_delete_club: 'Xóa CLB',
 };
 
 export const SuperAdminView: React.FC = () => {
   const { superSession, setSuperSession, clearSuperSession, setClubAdminSession } = useAuth();
+  const { setActiveClub, goHome, refreshClubs } = useClub();
 
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -73,12 +70,15 @@ export const SuperAdminView: React.FC = () => {
   const [loggingIn, setLoggingIn] = useState(false);
 
   const [overview, setOverview] = useState<SuperOverview | null>(null);
+  const [auditLogs, setAuditLogs] = useState<AuditLogRow[]>([]);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   const [showCreate, setShowCreate] = useState(false);
-  const [createForm, setCreateForm] = useState<CreateClubForm>(emptyCreateForm);
+  const [createForm, setCreateForm] = useState<ClubCreateFormValues>(() => emptyClubCreateForm());
+  const [createShowViewPass, setCreateShowViewPass] = useState(false);
+  const [createSlugError, setCreateSlugError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
@@ -86,6 +86,11 @@ export const SuperAdminView: React.FC = () => {
   const [credForm, setCredForm] = useState({ adminUsername: '', adminPassword: '', viewPassword: '' });
   const [credError, setCredError] = useState<string | null>(null);
   const [credSaving, setCredSaving] = useState(false);
+
+  const [impersonateTarget, setImpersonateTarget] = useState<SuperClubRow | null>(null);
+  const [impersonating, setImpersonating] = useState(false);
+  const [impersonateError, setImpersonateError] = useState<string | null>(null);
+  const [viewingClubId, setViewingClubId] = useState<number | null>(null);
 
   const [deleteClubTarget, setDeleteClubTarget] = useState<SuperClubRow | null>(null);
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
@@ -109,6 +114,15 @@ export const SuperAdminView: React.FC = () => {
     return () => window.clearTimeout(timer);
   }, [notice]);
 
+  const loadAuditLogs = useCallback(async (authToken: string) => {
+    try {
+      const logs = await api.superAuditLogs(authToken);
+      setAuditLogs(logs);
+    } catch {
+      // Audit log panel is informational; overview load surfaces auth errors.
+    }
+  }, []);
+
   const load = useCallback(async () => {
     if (!token) return;
     setLoading(true);
@@ -116,6 +130,7 @@ export const SuperAdminView: React.FC = () => {
     try {
       const data = await api.superOverview(token);
       setOverview(data);
+      await loadAuditLogs(token);
     } catch (err: any) {
       if (err?.status === 401 || err?.status === 403) {
         clearSuperSession();
@@ -126,7 +141,7 @@ export const SuperAdminView: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [token, clearSuperSession]);
+  }, [token, clearSuperSession, loadAuditLogs]);
 
   useEffect(() => {
     if (token) load();
@@ -150,33 +165,52 @@ export const SuperAdminView: React.FC = () => {
   const handleLogout = () => {
     clearSuperSession();
     setOverview(null);
+    setAuditLogs([]);
     setUsername('');
     setPassword('');
+    setShowPassword(false);
     setNotice(null);
+  };
+
+  const resetCreateForm = () => {
+    setCreateForm(emptyClubCreateForm());
+    setCreateShowViewPass(false);
+    setCreateSlugError(null);
+    setCreateError(null);
   };
 
   const handleCreateClub = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!token) return;
+    if (!token || creating) return;
     setCreateError(null);
+    setCreateSlugError(null);
+    const validation = validateClubCreateForm(
+      createForm,
+      (overview?.clubs ?? []).map((club) => club.slug)
+    );
+    if (validation.message) {
+      setCreateError(validation.message);
+      return;
+    }
+    if (validation.slugError) {
+      setCreateSlugError(validation.slugError);
+      return;
+    }
+
     setCreating(true);
     try {
-      const club = await api.superCreateClub(token, {
-        name: createForm.name,
-        phone: createForm.phone,
-        adminUsername: createForm.adminUsername,
-        adminPassword: createForm.adminPassword,
-        viewPassword: createForm.viewPassword,
-        description: createForm.description,
-        location: createForm.location,
-        defaultLossFeePerPlayer: Number(createForm.defaultLossFeePerPlayer) || 20000,
-      });
-      setCreateForm(emptyCreateForm);
+      const club = await api.superCreateClub(token, buildClubCreatePayload(createForm));
+      resetCreateForm();
       setShowCreate(false);
       flash('success', `Đã tạo CLB ${club.name} (/${club.slug})`);
-      await load();
+      await Promise.all([load(), refreshClubs()]);
     } catch (err: any) {
-      setCreateError(err?.message || 'Không thể tạo CLB');
+      const message = err?.message || 'Không thể tạo CLB';
+      if (/slug/i.test(message)) {
+        setCreateSlugError(message);
+      } else {
+        setCreateError(message);
+      }
     } finally {
       setCreating(false);
     }
@@ -209,18 +243,42 @@ export const SuperAdminView: React.FC = () => {
     }
   };
 
-  const handleImpersonate = async (club: SuperClubRow) => {
-    if (!token) return;
-    const confirmed = window.confirm(
-      `Đăng nhập vào CLB "${club.name}" với quyền Admin CLB?\nBạn sẽ có toàn quyền thêm/sửa/xóa dữ liệu của CLB này.`
-    );
-    if (!confirmed) return;
+  const openImpersonateConfirm = (club: SuperClubRow) => {
+    setImpersonateTarget(club);
+    setImpersonateError(null);
+  };
+
+  const handleConfirmImpersonate = async () => {
+    if (!token || !impersonateTarget || impersonating) return;
+    setImpersonateError(null);
+    setImpersonating(true);
     try {
-      const data = await api.superImpersonate(token, club.id);
-      setClubAdminSession(data.club.id, data.club.adminUsername || superSession?.username || 'super-admin', data.adminToken);
-      window.location.href = `/${data.club.slug}`;
+      const data = await api.superImpersonate(token, impersonateTarget.id);
+      setClubAdminSession(
+        data.club.id,
+        data.club.adminUsername || superSession?.username || 'super-admin',
+        data.adminToken
+      );
+      const targetClub = data.club;
+      setImpersonateTarget(null);
+      setActiveClub(targetClub, true);
     } catch (err: any) {
-      flash('error', err?.message || 'Không thể đăng nhập vào CLB');
+      setImpersonateError(err?.message || 'Không thể đăng nhập vào CLB');
+    } finally {
+      setImpersonating(false);
+    }
+  };
+
+  const handleViewClubPage = async (club: SuperClubRow) => {
+    if (!token || viewingClubId) return;
+    setViewingClubId(club.id);
+    try {
+      await api.superAccessLog(token, club.id, 'view');
+      setActiveClub(club, true);
+    } catch (err: any) {
+      flash('error', err?.message || 'Không thể mở trang CLB');
+    } finally {
+      setViewingClubId(null);
     }
   };
 
@@ -234,7 +292,7 @@ export const SuperAdminView: React.FC = () => {
       flash('success', `Đã xóa CLB ${deleteClubTarget.name} và toàn bộ dữ liệu liên quan`);
       setDeleteClubTarget(null);
       setDeleteConfirmText('');
-      await load();
+      await Promise.all([load(), refreshClubs()]);
     } catch (err: any) {
       setDeleteError(err?.message || 'Không thể xóa CLB');
     } finally {
@@ -275,13 +333,14 @@ export const SuperAdminView: React.FC = () => {
                 <div className="text-sm font-extrabold text-white">Super Admin Console</div>
               </div>
             </div>
-            <a
-              href="/"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-[11px] font-bold text-slate-300 hover:text-white transition"
+            <button
+              type="button"
+              onClick={goHome}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-[11px] font-bold text-slate-300 hover:text-white transition cursor-pointer"
             >
               <Home className="w-3.5 h-3.5" />
               Trang chủ
-            </a>
+            </button>
           </div>
         </header>
 
@@ -297,15 +356,20 @@ export const SuperAdminView: React.FC = () => {
               </p>
             </div>
 
-            <form onSubmit={handleLogin} className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4 shadow-2xl">
+            <form
+              onSubmit={handleLogin}
+              autoComplete="off"
+              className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4 shadow-2xl"
+            >
               <div className="space-y-1.5">
                 <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Tài khoản</label>
                 <input
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
-                  autoComplete="username"
+                  name="varena-super-id"
+                  autoComplete="off"
                   className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white placeholder:text-slate-600 focus:outline-none focus:border-emerald-500"
-                  placeholder="super admin username"
+                  placeholder="Tài khoản Super Admin"
                 />
               </div>
               <div className="space-y-1.5">
@@ -315,14 +379,15 @@ export const SuperAdminView: React.FC = () => {
                     type={showPassword ? 'text' : 'password'}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    autoComplete="current-password"
+                    name="varena-super-pass"
+                    autoComplete="new-password"
                     className="w-full px-3 py-2.5 pr-10 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white placeholder:text-slate-600 focus:outline-none focus:border-emerald-500"
-                    placeholder="••••••••"
+                    placeholder="Nhập mật khẩu"
                   />
                   <button
                     type="button"
                     onClick={() => setShowPassword((v) => !v)}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-white"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-white cursor-pointer"
                     title={showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
                   >
                     {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -340,7 +405,7 @@ export const SuperAdminView: React.FC = () => {
               <button
                 type="submit"
                 disabled={loggingIn || !username.trim() || !password}
-                className="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 disabled:cursor-not-allowed text-slate-950 text-xs font-black flex items-center justify-center gap-2 transition"
+                className="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 disabled:cursor-not-allowed text-slate-950 text-xs font-black flex items-center justify-center gap-2 transition cursor-pointer"
               >
                 {loggingIn ? <Loader2 className="w-4 h-4 animate-spin" /> : <LogIn className="w-4 h-4" />}
                 Đăng Nhập Super Admin
@@ -382,24 +447,25 @@ export const SuperAdminView: React.FC = () => {
                 setPwError(null);
                 setShowPasswordModal(true);
               }}
-              className="p-2 sm:px-2.5 sm:py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 text-[11px] font-bold flex items-center gap-1.5 transition"
+              className="p-2 sm:px-2.5 sm:py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 text-[11px] font-bold flex items-center gap-1.5 transition cursor-pointer"
               title="Đổi mật khẩu Super Admin"
             >
               <KeyRound className="w-3.5 h-3.5 text-amber-400" />
               <span className="hidden md:inline">Đổi mật khẩu</span>
             </button>
-            <a
-              href="/"
-              className="p-2 sm:px-2.5 sm:py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 text-[11px] font-bold flex items-center gap-1.5 transition"
+            <button
+              type="button"
+              onClick={goHome}
+              className="p-2 sm:px-2.5 sm:py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 text-[11px] font-bold flex items-center gap-1.5 transition cursor-pointer"
               title="Về trang chủ"
             >
               <Home className="w-3.5 h-3.5" />
               <span className="hidden md:inline">Trang chủ</span>
-            </a>
+            </button>
             <button
               type="button"
               onClick={handleLogout}
-              className="p-2 sm:px-2.5 sm:py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-300 text-[11px] font-bold flex items-center gap-1.5 transition"
+              className="p-2 sm:px-2.5 sm:py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-300 text-[11px] font-bold flex items-center gap-1.5 transition cursor-pointer"
               title="Đăng xuất Super Admin"
             >
               <LogOut className="w-3.5 h-3.5" />
@@ -418,8 +484,16 @@ export const SuperAdminView: React.FC = () => {
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => setShowCreate((v) => !v)}
-              className="px-3 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black flex items-center gap-1.5 transition"
+              onClick={() => {
+                if (showCreate) {
+                  resetCreateForm();
+                  setShowCreate(false);
+                } else {
+                  resetCreateForm();
+                  setShowCreate(true);
+                }
+              }}
+              className="px-3 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black flex items-center gap-1.5 transition cursor-pointer"
             >
               <PlusCircle className="w-4 h-4" />
               Tạo CLB
@@ -428,7 +502,7 @@ export const SuperAdminView: React.FC = () => {
               type="button"
               onClick={load}
               disabled={loading}
-              className="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-bold flex items-center gap-1.5 transition disabled:opacity-50"
+              className="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-bold flex items-center gap-1.5 transition disabled:opacity-50 cursor-pointer"
             >
               <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
               Làm mới
@@ -476,9 +550,14 @@ export const SuperAdminView: React.FC = () => {
           })}
         </div>
 
-        {/* Create club panel */}
+        {/* Create club panel (shared schema/validation with the public New Club modal) */}
         {showCreate && (
-          <form onSubmit={handleCreateClub} className="rounded-2xl bg-slate-900 border border-emerald-500/30 p-4 space-y-3">
+          <form
+            onSubmit={handleCreateClub}
+            noValidate
+            autoComplete="off"
+            className="rounded-2xl bg-slate-900 border border-emerald-500/30 p-4 space-y-3"
+          >
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-extrabold text-white flex items-center gap-2">
                 <PlusCircle className="w-4 h-4 text-emerald-400" />
@@ -487,45 +566,28 @@ export const SuperAdminView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
+                  resetCreateForm();
                   setShowCreate(false);
-                  setCreateError(null);
                 }}
-                className="text-[11px] font-bold text-slate-400 hover:text-white"
+                className="text-[11px] font-bold text-slate-400 hover:text-white cursor-pointer"
               >
                 Đóng
               </button>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-              {[
-                { key: 'name', label: 'Tên CLB *', placeholder: 'CLB Cầu Lông...' },
-                { key: 'phone', label: 'SĐT *', placeholder: '09xx xxx xxx' },
-                { key: 'adminUsername', label: 'ID Admin *', placeholder: 'admin_clb' },
-                { key: 'adminPassword', label: 'Mật khẩu Admin *', placeholder: '••••••' },
-                { key: 'viewPassword', label: 'Mật khẩu xem CLB *', placeholder: '••••••' },
-                { key: 'location', label: 'Địa điểm', placeholder: 'Sân, quận...' },
-              ].map((field) => (
-                <label key={field.key} className="space-y-1">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">{field.label}</span>
-                  <input
-                    value={String(createForm[field.key as keyof CreateClubForm] ?? '')}
-                    onChange={(e) => setCreateForm({ ...createForm, [field.key]: e.target.value })}
-                    placeholder={field.placeholder}
-                    className="w-full px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white placeholder:text-slate-600 focus:outline-none focus:border-emerald-500"
-                  />
-                </label>
-              ))}
-              <label className="space-y-1">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Phạt mặc định / người</span>
-                <input
-                  type="number"
-                  min={0}
-                  step={1000}
-                  value={createForm.defaultLossFeePerPlayer}
-                  onChange={(e) => setCreateForm({ ...createForm, defaultLossFeePerPlayer: Number(e.target.value) })}
-                  className="w-full px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-emerald-500"
-                />
-              </label>
+            <div className="max-w-3xl">
+              <ClubCreateFields
+                values={createForm}
+                onChange={(next) => {
+                  setCreateForm(next);
+                  setCreateError(null);
+                  setCreateSlugError(null);
+                }}
+                slugError={createSlugError}
+                idPrefix="super-club"
+                showViewPassword={createShowViewPass}
+                onToggleViewPassword={() => setCreateShowViewPass((visible) => !visible)}
+              />
             </div>
 
             {createError && (
@@ -538,7 +600,7 @@ export const SuperAdminView: React.FC = () => {
             <button
               type="submit"
               disabled={creating}
-              className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 text-xs font-black flex items-center gap-1.5 transition"
+              className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 text-xs font-black flex items-center gap-1.5 transition cursor-pointer"
             >
               {creating ? <Loader2 className="w-4 h-4 animate-spin" /> : <PlusCircle className="w-4 h-4" />}
               Xác nhận tạo CLB
@@ -574,6 +636,8 @@ export const SuperAdminView: React.FC = () => {
                       </div>
                       <div className="text-[11px] text-slate-400 mt-0.5 truncate">
                         Admin: <span className="text-slate-200 font-semibold">{club.adminUsername || '—'}</span>
+                        {club.sport ? ` · ${club.sport}` : ''}
+                        {club.region ? ` · ${club.region}` : ''}
                         {club.location ? ` · ${club.location}` : ''}
                       </div>
                     </div>
@@ -602,23 +666,29 @@ export const SuperAdminView: React.FC = () => {
                   <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={() => handleImpersonate(club)}
-                      className="px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-[11px] font-bold flex items-center gap-1 transition"
+                      onClick={() => openImpersonateConfirm(club)}
+                      className="px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-[11px] font-bold flex items-center gap-1 transition cursor-pointer"
                     >
                       <LogIn className="w-3.5 h-3.5" />
                       Vào CLB
                     </button>
-                    <a
-                      href={`/${club.slug}`}
-                      className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-bold flex items-center gap-1 transition"
+                    <button
+                      type="button"
+                      onClick={() => handleViewClubPage(club)}
+                      disabled={viewingClubId === club.id}
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-bold flex items-center gap-1 transition cursor-pointer disabled:opacity-50"
                     >
-                      <Building2 className="w-3.5 h-3.5" />
+                      {viewingClubId === club.id ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Building2 className="w-3.5 h-3.5" />
+                      )}
                       Xem trang
-                    </a>
+                    </button>
                     <button
                       type="button"
                       onClick={() => openCredentials(club)}
-                      className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-bold flex items-center gap-1 transition"
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-bold flex items-center gap-1 transition cursor-pointer"
                     >
                       <KeyRound className="w-3.5 h-3.5 text-amber-400" />
                       Tài khoản
@@ -630,7 +700,7 @@ export const SuperAdminView: React.FC = () => {
                         setDeleteConfirmText('');
                         setDeleteError(null);
                       }}
-                      className="px-2.5 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-300 text-[11px] font-bold flex items-center gap-1 transition"
+                      className="px-2.5 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-300 text-[11px] font-bold flex items-center gap-1 transition cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                       Xóa CLB
@@ -696,14 +766,86 @@ export const SuperAdminView: React.FC = () => {
                 {!overview?.recentTransactions?.length && <p className="text-[11px] text-slate-500">Chưa có giao dịch.</p>}
               </div>
             </div>
+
+            <div className="rounded-2xl bg-slate-900 border border-slate-800 p-3.5">
+              <h2 className="text-xs font-extrabold text-white flex items-center gap-2 mb-2">
+                <History className="w-4 h-4 text-sky-400" />
+                Nhật Ký Truy Cập
+              </h2>
+              <div className="space-y-1.5 max-h-80 overflow-y-auto pr-1">
+                {auditLogs.map((log) => (
+                  <div key={log.id} className="rounded-xl bg-slate-950/60 border border-slate-800/80 px-2.5 py-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold text-slate-200 truncate">
+                        {AUDIT_ACTION_LABELS[log.action] || log.action}
+                      </span>
+                      <span className="text-[10px] text-slate-500 shrink-0">{formatDateTime(log.createdAt)}</span>
+                    </div>
+                    <div className="text-[10px] text-slate-400 mt-0.5 truncate">
+                      {log.actor} ({log.role})
+                      {log.clubId ? ` · CLB #${log.clubId}` : ''}
+                      {log.details ? ` · ${log.details}` : ''}
+                    </div>
+                  </div>
+                ))}
+                {!auditLogs.length && <p className="text-[11px] text-slate-500">Chưa có nhật ký truy cập.</p>}
+              </div>
+            </div>
           </section>
         </div>
       </main>
 
+      {/* Impersonate confirmation modal */}
+      {impersonateTarget && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-sm bg-slate-900 border border-emerald-500/40 rounded-2xl p-5 space-y-3 shadow-2xl">
+            <div className="flex items-center gap-2">
+              <LogIn className="w-5 h-5 text-emerald-400" />
+              <h3 className="text-sm font-extrabold text-white">Vào CLB {impersonateTarget.name}</h3>
+            </div>
+            <p className="text-xs text-slate-300">
+              Bạn sẽ đăng nhập với quyền <strong className="text-emerald-300">Admin CLB</strong> và có toàn quyền
+              thêm/sửa/xóa dữ liệu của CLB này. Thao tác sẽ được ghi vào nhật ký truy cập.
+            </p>
+
+            {impersonateError && (
+              <div className="flex items-start gap-2 px-3 py-2 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{impersonateError}</span>
+              </div>
+            )}
+
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setImpersonateTarget(null)}
+                disabled={impersonating}
+                className="flex-1 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold transition cursor-pointer disabled:opacity-50"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmImpersonate}
+                disabled={impersonating}
+                className="flex-1 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 text-xs font-black flex items-center justify-center gap-1.5 transition cursor-pointer"
+              >
+                {impersonating ? <Loader2 className="w-4 h-4 animate-spin" /> : <LogIn className="w-4 h-4" />}
+                Vào CLB
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Credentials modal */}
       {credClub && (
         <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-          <form onSubmit={handleSaveCredentials} className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3 shadow-2xl">
+          <form
+            onSubmit={handleSaveCredentials}
+            autoComplete="off"
+            className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3 shadow-2xl"
+          >
             <div className="flex items-center gap-2">
               <KeyRound className="w-5 h-5 text-amber-400" />
               <h3 className="text-sm font-extrabold text-white">Tài khoản CLB: {credClub.name}</h3>
@@ -715,15 +857,17 @@ export const SuperAdminView: React.FC = () => {
               <input
                 value={credForm.adminUsername}
                 onChange={(e) => setCredForm({ ...credForm, adminUsername: e.target.value })}
+                autoComplete="off"
                 className="w-full px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-emerald-500"
               />
             </label>
             <label className="space-y-1 block">
               <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Mật khẩu Admin mới</span>
               <input
-                type="text"
+                type="password"
                 value={credForm.adminPassword}
                 onChange={(e) => setCredForm({ ...credForm, adminPassword: e.target.value })}
+                autoComplete="new-password"
                 placeholder="Để trống nếu giữ nguyên"
                 className="w-full px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white placeholder:text-slate-600 focus:outline-none focus:border-emerald-500"
               />
@@ -731,9 +875,10 @@ export const SuperAdminView: React.FC = () => {
             <label className="space-y-1 block">
               <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Mật khẩu xem CLB mới</span>
               <input
-                type="text"
+                type="password"
                 value={credForm.viewPassword}
                 onChange={(e) => setCredForm({ ...credForm, viewPassword: e.target.value })}
+                autoComplete="new-password"
                 placeholder="Để trống nếu giữ nguyên"
                 className="w-full px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white placeholder:text-slate-600 focus:outline-none focus:border-emerald-500"
               />
@@ -750,14 +895,14 @@ export const SuperAdminView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setCredClub(null)}
-                className="flex-1 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold transition"
+                className="flex-1 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold transition cursor-pointer"
               >
                 Hủy
               </button>
               <button
                 type="submit"
                 disabled={credSaving}
-                className="flex-1 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 text-xs font-black flex items-center justify-center gap-1.5 transition"
+                className="flex-1 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 text-xs font-black flex items-center justify-center gap-1.5 transition cursor-pointer"
               >
                 {credSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
                 Lưu thay đổi
@@ -786,6 +931,7 @@ export const SuperAdminView: React.FC = () => {
               value={deleteConfirmText}
               onChange={(e) => setDeleteConfirmText(e.target.value)}
               placeholder={deleteClubTarget.slug}
+              autoComplete="off"
               className="w-full px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white placeholder:text-slate-600 focus:outline-none focus:border-rose-500"
             />
 
@@ -800,7 +946,7 @@ export const SuperAdminView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setDeleteClubTarget(null)}
-                className="flex-1 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold transition"
+                className="flex-1 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold transition cursor-pointer"
               >
                 Hủy
               </button>
@@ -808,7 +954,7 @@ export const SuperAdminView: React.FC = () => {
                 type="button"
                 onClick={handleDeleteClub}
                 disabled={deleting || deleteConfirmText.trim().toLowerCase() !== deleteClubTarget.slug.toLowerCase()}
-                className="flex-1 py-2 rounded-xl bg-rose-500 hover:bg-rose-400 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-black flex items-center justify-center gap-1.5 transition"
+                className="flex-1 py-2 rounded-xl bg-rose-500 hover:bg-rose-400 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-black flex items-center justify-center gap-1.5 transition cursor-pointer"
               >
                 {deleting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
                 Xóa vĩnh viễn
@@ -821,21 +967,26 @@ export const SuperAdminView: React.FC = () => {
       {/* Change own password modal */}
       {showPasswordModal && (
         <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-          <form onSubmit={handleChangePassword} className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3 shadow-2xl">
+          <form
+            onSubmit={handleChangePassword}
+            autoComplete="off"
+            className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3 shadow-2xl"
+          >
             <div className="flex items-center gap-2">
               <KeyRound className="w-5 h-5 text-amber-400" />
               <h3 className="text-sm font-extrabold text-white">Đổi mật khẩu Super Admin</h3>
             </div>
 
             {[
-              { key: 'current', label: 'Mật khẩu hiện tại' },
-              { key: 'next', label: 'Mật khẩu mới (≥ 8 ký tự)' },
-              { key: 'confirm', label: 'Nhập lại mật khẩu mới' },
+              { key: 'current', label: 'Mật khẩu hiện tại', ac: 'off' },
+              { key: 'next', label: 'Mật khẩu mới (≥ 8 ký tự)', ac: 'new-password' },
+              { key: 'confirm', label: 'Nhập lại mật khẩu mới', ac: 'new-password' },
             ].map((field) => (
               <label key={field.key} className="space-y-1 block">
                 <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">{field.label}</span>
                 <input
                   type="password"
+                  autoComplete={field.ac}
                   value={pwForm[field.key as keyof typeof pwForm]}
                   onChange={(e) => setPwForm({ ...pwForm, [field.key]: e.target.value })}
                   className="w-full px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-emerald-500"
@@ -854,14 +1005,14 @@ export const SuperAdminView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setShowPasswordModal(false)}
-                className="flex-1 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold transition"
+                className="flex-1 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold transition cursor-pointer"
               >
                 Hủy
               </button>
               <button
                 type="submit"
                 disabled={pwSaving || !pwForm.current || !pwForm.next}
-                className="flex-1 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 text-xs font-black flex items-center justify-center gap-1.5 transition"
+                className="flex-1 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 text-xs font-black flex items-center justify-center gap-1.5 transition cursor-pointer"
               >
                 {pwSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
                 Đổi mật khẩu

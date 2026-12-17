@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 
 from ..database import get_db
 from ..models import (
+    AuditLog,
     Club,
     Match,
     Member,
@@ -15,9 +16,11 @@ from ..models import (
     Transaction,
 )
 from ..schemas import (
+    AuditLogOut,
     ClubAuthOut,
     ClubCreate,
     ClubOut,
+    SuperAccessLogCreate,
     SuperAuthOut,
     SuperClubCredentialsUpdate,
     SuperClubRow,
@@ -39,6 +42,26 @@ from ..security import (
 from .clubs import create_club_record
 
 router = APIRouter(prefix="/super", tags=["super-admin"])
+
+
+def record_audit(
+    db: Session,
+    *,
+    actor: str,
+    role: str,
+    action: str,
+    club_id: int | None = None,
+    details: str | None = None,
+) -> None:
+    db.add(
+        AuditLog(
+            actor=actor or "unknown",
+            role=role,
+            action=action,
+            club_id=club_id,
+            details=details,
+        )
+    )
 
 
 def _find_super_admin(db: Session, username: str) -> SuperAdmin | None:
@@ -98,6 +121,8 @@ def super_login(payload: SuperLogin, db: Session = Depends(get_db)):
     admin = _find_super_admin(db, payload.username)
     if admin is None or not verify_password(payload.password, admin.password_hash):
         raise HTTPException(status_code=401, detail="Tài khoản hoặc mật khẩu Super Admin không đúng")
+    record_audit(db, actor=admin.username, role="super_admin", action="super_login")
+    db.commit()
     return SuperAuthOut(username=admin.username, super_token=create_super_admin_token(admin.username))
 
 
@@ -215,9 +240,53 @@ def super_list_clubs(
 def super_create_club(
     payload: ClubCreate,
     db: Session = Depends(get_db),
+    super_payload: dict = Depends(require_super_admin),
+):
+    club = create_club_record(db, payload)
+    record_audit(
+        db,
+        actor=str(super_payload.get("username", "")),
+        role="super_admin",
+        action="super_create_club",
+        club_id=club.id,
+        details=f"slug=/{club.slug}",
+    )
+    db.commit()
+    return club
+
+
+@router.post("/clubs/{club_id}/access-log")
+def super_log_club_access(
+    club_id: int,
+    payload: SuperAccessLogCreate,
+    db: Session = Depends(get_db),
+    super_payload: dict = Depends(require_super_admin),
+):
+    club = db.get(Club, club_id)
+    if club is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy câu lạc bộ")
+    mode = (payload.mode or "view").strip().lower()
+    if mode not in ("view", "impersonate"):
+        raise HTTPException(status_code=400, detail="Chế độ truy cập không hợp lệ")
+    action = "super_view_club" if mode == "view" else "super_impersonate_club"
+    record_audit(
+        db,
+        actor=str(super_payload.get("username", "")),
+        role="super_admin",
+        action=action,
+        club_id=club.id,
+        details=f"slug=/{club.slug}",
+    )
+    db.commit()
+    return {"success": True}
+
+
+@router.get("/audit-logs", response_model=list[AuditLogOut])
+def super_audit_logs(
+    db: Session = Depends(get_db),
     _super: dict = Depends(require_super_admin),
 ):
-    return create_club_record(db, payload)
+    return db.scalars(select(AuditLog).order_by(AuditLog.id.desc()).limit(100)).all()
 
 
 @router.patch("/clubs/{club_id}/credentials", response_model=ClubOut)
@@ -225,7 +294,7 @@ def super_update_credentials(
     club_id: int,
     payload: SuperClubCredentialsUpdate,
     db: Session = Depends(get_db),
-    _super: dict = Depends(require_super_admin),
+    super_payload: dict = Depends(require_super_admin),
 ):
     club = db.get(Club, club_id)
     if club is None:
@@ -248,6 +317,22 @@ def super_update_credentials(
     club.admin_password_hash = new_admin_hash
     club.view_password_hash = new_view_hash
 
+    record_audit(
+        db,
+        actor=str(super_payload.get("username", "")),
+        role="super_admin",
+        action="super_update_club_credentials",
+        club_id=club.id,
+        details=", ".join(
+            field
+            for field, changed in (
+                ("admin_username", bool(admin_username)),
+                ("admin_password", bool(admin_password)),
+                ("view_password", bool(view_password)),
+            )
+            if changed
+        ),
+    )
     db.commit()
     db.refresh(club)
     return club
@@ -257,11 +342,12 @@ def super_update_credentials(
 def super_delete_club(
     club_id: int,
     db: Session = Depends(get_db),
-    _super: dict = Depends(require_super_admin),
+    super_payload: dict = Depends(require_super_admin),
 ):
     club = db.get(Club, club_id)
     if club is None:
         raise HTTPException(status_code=404, detail="Không tìm thấy câu lạc bộ")
+    club_slug = club.slug
 
     tournament_ids = select(Tournament.id).where(Tournament.club_id == club_id)
     db.execute(delete(TournamentMatch).where(TournamentMatch.tournament_id.in_(tournament_ids)))
@@ -272,6 +358,14 @@ def super_delete_club(
     db.execute(delete(Tournament).where(Tournament.club_id == club_id))
     db.execute(delete(Member).where(Member.club_id == club_id))
     db.delete(club)
+    record_audit(
+        db,
+        actor=str(super_payload.get("username", "")),
+        role="super_admin",
+        action="super_delete_club",
+        club_id=club_id,
+        details=f"slug=/{club_slug}",
+    )
     db.commit()
     return {"success": True, "message": "Đã xóa câu lạc bộ và toàn bộ dữ liệu liên quan"}
 
@@ -288,6 +382,15 @@ def super_impersonate(
     if not club.admin_username:
         raise HTTPException(status_code=400, detail="CLB này chưa thiết lập tài khoản Admin")
 
+    record_audit(
+        db,
+        actor=str(super_payload.get("username", "")),
+        role="super_admin",
+        action="super_impersonate_club",
+        club_id=club.id,
+        details=f"slug=/{club.slug}",
+    )
+    db.commit()
     return ClubAuthOut(
         club=ClubOut.model_validate(club),
         admin_token=create_club_admin_token(club.id, club.admin_username),

@@ -8,10 +8,20 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func, inspect, select, text
 from sqlalchemy.exc import IntegrityError
 
-from .config import AUTO_SEED, FRONTEND_DIST, SUPER_ADMIN_PASSWORD, SUPER_ADMIN_USERNAME
+from .config import AUTO_SEED, FRONTEND_DIST, SUPER_ADMIN_PASSWORD, SUPER_ADMIN_USERNAME, validate_super_admin_config
 from .database import Base, SessionLocal, engine
 from .models import Club, SuperAdmin
-from .routers import auth, clubs, finances, matches, members, super_admin, tournaments
+from .routers import (
+    auth,
+    clubs,
+    finances,
+    matches,
+    members,
+    public,
+    satellite,
+    super_admin,
+    tournaments,
+)
 from .security import hash_password
 
 
@@ -31,6 +41,30 @@ def _run_light_migrations() -> None:
         for column in ("player1_name", "player2_name"):
             if column not in team_columns:
                 conn.execute(text(f"ALTER TABLE tournament_teams ADD COLUMN {column} VARCHAR(200)"))
+        if "level" not in team_columns:
+            conn.execute(text("ALTER TABLE tournament_teams ADD COLUMN level VARCHAR(20) NOT NULL DEFAULT ''"))
+        if "gender" not in team_columns:
+            conn.execute(text("ALTER TABLE tournament_teams ADD COLUMN gender VARCHAR(20) NOT NULL DEFAULT ''"))
+        if "is_pending" not in team_columns:
+            conn.execute(text("ALTER TABLE tournament_teams ADD COLUMN is_pending BOOLEAN NOT NULL DEFAULT 0"))
+
+        member_columns = {column["name"] for column in inspect(conn).get_columns("members")}
+        if "level" not in member_columns:
+            conn.execute(text("ALTER TABLE members ADD COLUMN level VARCHAR(2) NOT NULL DEFAULT ''"))
+        if "gender" not in member_columns:
+            conn.execute(text("ALTER TABLE members ADD COLUMN gender VARCHAR(10) NOT NULL DEFAULT ''"))
+
+        club_columns = {column["name"] for column in inspect(conn).get_columns("clubs")}
+        if "data_class" not in club_columns:
+            conn.execute(
+                text("ALTER TABLE clubs ADD COLUMN data_class VARCHAR(20) NOT NULL DEFAULT 'real'")
+            )
+        if "sport" not in club_columns:
+            conn.execute(
+                text("ALTER TABLE clubs ADD COLUMN sport VARCHAR(50) NOT NULL DEFAULT 'Cầu lông'")
+            )
+        if "region" not in club_columns:
+            conn.execute(text("ALTER TABLE clubs ADD COLUMN region VARCHAR(120) NOT NULL DEFAULT ''"))
 
         # Throwing flowers is now visual-only; drop the old click counters.
         tables = set(inspect(conn).get_table_names())
@@ -57,6 +91,7 @@ def _ensure_super_admin() -> None:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    validate_super_admin_config()
     Base.metadata.create_all(bind=engine)
     _run_light_migrations()
     _ensure_super_admin()
@@ -80,9 +115,16 @@ app.add_middleware(
 )
 
 
-@app.exception_handler(HTTPException)
-async def http_exception_handler(_request: Request, exc: HTTPException):
-    return JSONResponse(status_code=exc.status_code, content={"error": exc.detail})
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+
+@app.exception_handler(StarletteHTTPException)
+async def http_exception_handler(_request: Request, exc: StarletteHTTPException):
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"error": exc.detail},
+        headers=getattr(exc, "headers", None),
+    )
 
 
 @app.exception_handler(RequestValidationError)
@@ -106,6 +148,8 @@ app.include_router(matches.router, prefix="/api")
 app.include_router(finances.router, prefix="/api")
 app.include_router(tournaments.router, prefix="/api")
 app.include_router(super_admin.router, prefix="/api")
+app.include_router(public.router, prefix="/api")
+app.include_router(satellite.router, prefix="/api/v1")
 
 
 if FRONTEND_DIST.exists():

@@ -79,15 +79,23 @@ def create_club_admin_token(club_id: int, username: str) -> str:
     )
 
 
-def create_club_view_token(club_id: int) -> str:
-    return _create_token(
-        "view",
-        {
-            "clubId": club_id,
-            "role": "club_view",
-            "exp": int(time.time() * 1000) + TOKEN_LIFETIME_MS,
-        },
-    )
+def create_club_view_token(
+    club_id: int,
+    *,
+    join_token_id: int | None = None,
+    expires_ms: int | None = None,
+) -> str:
+    exp = int(time.time() * 1000) + TOKEN_LIFETIME_MS
+    if expires_ms is not None:
+        exp = min(exp, int(expires_ms))
+    payload: dict = {
+        "clubId": club_id,
+        "role": "club_view",
+        "exp": exp,
+    }
+    if join_token_id is not None:
+        payload["joinTokenId"] = join_token_id
+    return _create_token("view", payload)
 
 
 def create_super_admin_token(username: str) -> str:
@@ -137,6 +145,70 @@ def get_admin_payload(request: Request) -> dict | None:
     if payload and payload.get("role") == "club_admin":
         return payload
     return None
+
+
+def get_view_payload(request: Request) -> dict | None:
+    candidate = request.headers.get("x-view-token")
+    if not candidate:
+        auth_header = request.headers.get("authorization", "")
+        if auth_header.startswith("Bearer "):
+            candidate = auth_header[7:].strip()
+    if not candidate or not candidate.startswith("view."):
+        return None
+    payload = _decode_token("view", candidate)
+    if payload and payload.get("role") == "club_view":
+        return payload
+    return None
+
+
+def get_club_access(request: Request) -> tuple[str, dict] | None:
+    admin = get_admin_payload(request)
+    if admin:
+        return "club_admin", admin
+    view = get_view_payload(request)
+    if view:
+        return "club_view", view
+    super_payload = get_super_admin_payload(request)
+    if super_payload:
+        return "super_admin", super_payload
+    return None
+
+
+def require_club_access(request: Request, club_id: int, db=None) -> dict:
+    """Require a club view token, club admin token, or super-admin token for this club."""
+    access = get_club_access(request)
+    if not access:
+        raise HTTPException(
+            status_code=401,
+            detail="Cần nhập mật khẩu xem câu lạc bộ hoặc đăng nhập để xem dữ liệu này.",
+        )
+    role, payload = access
+    if role == "super_admin":
+        return {**payload, "role": role}
+    if int(payload.get("clubId", -1)) != club_id:
+        raise HTTPException(
+            status_code=403,
+            detail="Bạn không có quyền xem dữ liệu của câu lạc bộ này.",
+        )
+    join_token_id = payload.get("joinTokenId")
+    if role == "club_view" and join_token_id is not None:
+        # Join-token sessions must honor expiry/revocation even after the view token was issued.
+        from .models import ClubJoinToken
+        from datetime import datetime, timezone
+
+        row = db.get(ClubJoinToken, int(join_token_id)) if db is not None else None
+        now = datetime.now(timezone.utc)
+        if (
+            row is None
+            or row.club_id != club_id
+            or row.revoked_at is not None
+            or row.expires_at <= now
+        ):
+            raise HTTPException(
+                status_code=401,
+                detail="Mã QR vào nhanh đã hết hạn hoặc đã bị thu hồi. Vui lòng nhập mật khẩu CLB hoặc xin mã mới.",
+            )
+    return payload
 
 
 def require_club_admin(request: Request, club_id: int) -> dict:

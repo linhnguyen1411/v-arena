@@ -1,10 +1,13 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useClub } from '../context/ClubContext.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
 import { api } from '../services/api.ts';
-import { Club } from '../types/index.ts';
+import { Club, PublicStats } from '../types/index.ts';
 import { BrandLogo } from './BrandLogo.tsx';
 import { Footer } from './Footer.tsx';
+import { AffiliateSlot } from './AffiliateSlot.tsx';
+import { SITE } from '../config/site.ts';
+import { trackEvent } from '../services/analytics.ts';
 import {
   ArrowRight,
   Award,
@@ -71,7 +74,7 @@ const SETUP_STEPS = [
     icon: PlusCircle,
     accent: 'text-emerald-400',
     title: 'Tạo Không Gian CLB',
-    desc: 'Nhập tên CLB, chọn đường dẫn riêng /ten-clb, thiết lập mật khẩu Admin và mật khẩu xem CLB cho thành viên chỉ trong 30 giây.',
+    desc: 'Nhập tên CLB, chọn đường dẫn riêng /ten-clb, thiết lập mật khẩu Admin và mật khẩu xem CLB cho thành viên.',
   },
   {
     num: '02',
@@ -170,22 +173,24 @@ const PROPOSED_FEATURES = [
   },
 ];
 
-function inferClubSport(club: Club): { id: string; label: string } {
-  const hay = `${club.name} ${club.description || ''} ${club.slug}`.toLowerCase();
-  if (hay.includes('pickle')) return { id: 'pickleball', label: 'Pickleball' };
-  if (hay.includes('tennis')) return { id: 'tennis', label: 'Tennis' };
-  if (hay.includes('bóng đá') || hay.includes('bong da') || hay.includes('fc') || hay.includes('futsal')) {
-    return { id: 'football', label: 'Bóng đá' };
+function getClubSport(club: Club): { id: string; label: string } {
+  const label = (club.sport || '').trim() || 'Chưa phân loại';
+  const hay = label.toLowerCase();
+  if (hay.includes('pickle')) return { id: 'pickleball', label };
+  if (hay.includes('tennis')) return { id: 'tennis', label };
+  if (hay.includes('bóng đá') || hay.includes('bong da') || hay.includes('football') || hay.includes('futsal')) {
+    return { id: 'football', label };
   }
-  return { id: 'badminton', label: 'Cầu lông' };
+  if (hay.includes('cầu lông') || hay.includes('badminton')) return { id: 'badminton', label };
+  return { id: 'other', label };
 }
 
 function matchesRegion(club: Club, regionId: string): boolean {
   if (regionId === 'all') return true;
   const region = REGION_OPTIONS.find(r => r.id === regionId);
   if (!region) return true;
-  const loc = `${club.location || ''} ${club.name} ${club.description || ''}`.toLowerCase();
-  return region.keywords.some(kw => loc.includes(kw));
+  const value = (club.region || '').toLowerCase();
+  return region.keywords.some(kw => value.includes(kw));
 }
 
 export const Homepage: React.FC<HomepageProps> = ({ onOpenNewClubModal }) => {
@@ -204,6 +209,22 @@ export const Homepage: React.FC<HomepageProps> = ({ onOpenNewClubModal }) => {
   const [selectedRegion, setSelectedRegion] = useState('all');
   const [selectedSport, setSelectedSport] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [publicStats, setPublicStats] = useState<PublicStats | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .getPublicStats()
+      .then((stats) => {
+        if (active) setPublicStats(stats);
+      })
+      .catch(() => {
+        if (active) setPublicStats(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const sortedClubs = useMemo(() => {
     return [...clubs].sort((a, b) => {
@@ -218,7 +239,7 @@ export const Homepage: React.FC<HomepageProps> = ({ onOpenNewClubModal }) => {
     const q = searchQuery.trim().toLowerCase();
     return sortedClubs.filter(club => {
       if (!matchesRegion(club, selectedRegion)) return false;
-      const sport = inferClubSport(club);
+      const sport = getClubSport(club);
       if (selectedSport !== 'all' && sport.id !== selectedSport) return false;
       if (q) {
         const hay = `${club.name} ${club.slug} ${club.location || ''} ${club.description || ''}`.toLowerCase();
@@ -231,7 +252,19 @@ export const Homepage: React.FC<HomepageProps> = ({ onOpenNewClubModal }) => {
   const openLoginModal = () => {
     setLoginError(null);
     setOwnedMatches([]);
+    setLoginUsername('');
+    setLoginPassword('');
+    setShowLoginPass(false);
     setLoginModalOpen(true);
+  };
+
+  const closeLoginModal = () => {
+    setLoginModalOpen(false);
+    setLoginError(null);
+    setOwnedMatches([]);
+    setLoginUsername('');
+    setLoginPassword('');
+    setShowLoginPass(false);
   };
 
   const handleAdminLogin = async (e: React.FormEvent) => {
@@ -244,15 +277,20 @@ export const Homepage: React.FC<HomepageProps> = ({ onOpenNewClubModal }) => {
     try {
       setLoginSubmitting(true);
       const res = await api.loginAnyClubAdmin(loginUsername.trim(), loginPassword);
-      if (res.multiple && res.matches && res.matches.length > 0) {
+      if (res.matches && res.matches.length > 0) {
+        if (res.matches.length === 1) {
+          const only = res.matches[0];
+          setClubAdminSession(only.club.id, only.club.adminUsername || loginUsername.trim(), only.adminToken);
+          closeLoginModal();
+          setActiveClub(only.club, true);
+          return;
+        }
         setOwnedMatches(res.matches);
         return;
       }
       if (res.club && res.adminToken) {
         setClubAdminSession(res.club.id, res.club.adminUsername || loginUsername.trim(), res.adminToken);
-        setLoginModalOpen(false);
-        setLoginUsername('');
-        setLoginPassword('');
+        closeLoginModal();
         setActiveClub(res.club, true);
       }
     } catch (err: any) {
@@ -265,6 +303,16 @@ export const Homepage: React.FC<HomepageProps> = ({ onOpenNewClubModal }) => {
   const scrollToSection = (id: string) => {
     setMobileMenuOpen(false);
     document.getElementById(id)?.scrollIntoView({ behavior: 'smooth' });
+  };
+
+  const openCreate = (cta: string) => {
+    trackEvent('cta_click', { screen: 'home', metadata: { cta } });
+    onOpenNewClubModal();
+  };
+
+  const openLogin = (cta: string) => {
+    trackEvent('cta_click', { screen: 'home', metadata: { cta } });
+    openLoginModal();
   };
 
   return (
@@ -298,7 +346,7 @@ export const Homepage: React.FC<HomepageProps> = ({ onOpenNewClubModal }) => {
           <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
             <button
               type="button"
-              onClick={openLoginModal}
+              onClick={() => openLogin('header_login')}
               className="inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-2 sm:py-2.5 rounded-lg border border-slate-700 bg-slate-900 hover:border-emerald-500/60 hover:text-emerald-400 text-slate-100 text-xs sm:text-sm font-bold transition cursor-pointer whitespace-nowrap"
             >
               <LogIn className="w-4 h-4 shrink-0 text-emerald-400" />
@@ -308,7 +356,7 @@ export const Homepage: React.FC<HomepageProps> = ({ onOpenNewClubModal }) => {
 
             <button
               type="button"
-              onClick={onOpenNewClubModal}
+              onClick={() => openCreate('header_create_club')}
               className="inline-flex items-center gap-1.5 px-2.5 sm:px-4 py-2 sm:py-2.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs sm:text-sm font-extrabold tracking-tight transition cursor-pointer active:scale-95 whitespace-nowrap shadow-lg shadow-emerald-500/20"
             >
               <PlusCircle className="w-4 h-4 shrink-0" />
@@ -348,7 +396,7 @@ export const Homepage: React.FC<HomepageProps> = ({ onOpenNewClubModal }) => {
           <div className="absolute inset-0">
             <img
               src={heroArenaImg}
-              alt="Không khí thi đấu cầu lông và pickleball tại nhà thi đấu đa môn V-ARENA"
+              alt={`Không khí thi đấu cầu lông và pickleball tại nhà thi đấu đa môn ${SITE.brandName}`}
               className="w-full h-full object-cover object-center"
             />
             <div className="absolute inset-0 bg-gradient-to-r from-slate-950 via-slate-950/90 to-slate-950/55" />
@@ -367,7 +415,7 @@ export const Homepage: React.FC<HomepageProps> = ({ onOpenNewClubModal }) => {
               >
                 Vào Sân Là Chiến.{' '}
                 <span className="text-emerald-400">Quản Lý CLB</span>{' '}
-                <span className="text-orange-400">Chỉ 3 Chạm.</span>
+                <span className="text-orange-400">Gọn Gàng.</span>
               </h1>
 
               <div className="space-y-2.5 max-w-2xl">
@@ -375,7 +423,7 @@ export const Homepage: React.FC<HomepageProps> = ({ onOpenNewClubModal }) => {
                   “Giữ Lửa Đam Mê — Chuẩn Hóa Mọi Sân Chơi.”
                 </p>
                 <p className="text-sm sm:text-base text-slate-300 leading-relaxed">
-                  Từ buổi giao lưu hàng tuần đến những giải đấu phong trào cuối tháng, V-ARENA giúp ban chủ nhiệm chốt kèo nhanh,
+                  Từ buổi giao lưu hàng tuần đến những giải đấu phong trào cuối tháng, {SITE.brandName} giúp ban chủ nhiệm chốt kèo nhanh,
                   giữ sổ quỹ rạch ròi và gắn kết cộng đồng thể thao địa phương ngay trên điện thoại.
                 </p>
               </div>
@@ -383,7 +431,7 @@ export const Homepage: React.FC<HomepageProps> = ({ onOpenNewClubModal }) => {
               <div className="flex flex-col sm:flex-row sm:items-center gap-3 sm:gap-4 pt-2">
                 <button
                   type="button"
-                  onClick={onOpenNewClubModal}
+                  onClick={() => openCreate('hero_create_club')}
                   className="inline-flex items-center justify-center gap-2.5 px-6 py-3.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-sm font-black uppercase tracking-wide transition cursor-pointer shadow-xl shadow-emerald-500/25 active:scale-95"
                 >
                   <Zap className="w-4 h-4 shrink-0" />
@@ -393,7 +441,7 @@ export const Homepage: React.FC<HomepageProps> = ({ onOpenNewClubModal }) => {
 
                 <button
                   type="button"
-                  onClick={openLoginModal}
+                  onClick={() => openLogin('hero_login')}
                   className="inline-flex items-center justify-center gap-2 px-5 py-3.5 rounded-lg border border-slate-700 bg-slate-900/90 hover:border-emerald-500/60 text-slate-100 text-sm font-bold transition cursor-pointer"
                 >
                   <LogIn className="w-4 h-4 text-emerald-400 shrink-0" />
@@ -405,37 +453,43 @@ export const Homepage: React.FC<HomepageProps> = ({ onOpenNewClubModal }) => {
             <div className="mt-10 sm:mt-16 pt-7 sm:pt-8 border-t border-slate-800/90 grid grid-cols-2 md:grid-cols-4 gap-5 sm:gap-8">
               <div>
                 <div className="font-display text-3xl sm:text-4xl font-extrabold text-white tabular-nums">
-                  {clubs.length}
+                  {publicStats ? publicStats.clubCount.toLocaleString('vi-VN') : clubs.length}
                 </div>
                 <div className="text-xs font-semibold text-slate-400 mt-1">
-                  CLB đang vận hành thực tế
+                  Câu lạc bộ trong hệ thống
                 </div>
               </div>
               <div>
                 <div className="font-display text-3xl sm:text-4xl font-extrabold text-emerald-400 tabular-nums">
-                  3 Giây
+                  {publicStats ? publicStats.memberCount.toLocaleString('vi-VN') : '—'}
                 </div>
                 <div className="text-xs font-semibold text-slate-400 mt-1">
-                  Ghi nhanh trận đấu &amp; cộng quỹ
+                  Thành viên đã đăng ký
                 </div>
               </div>
               <div>
                 <div className="font-display text-3xl sm:text-4xl font-extrabold text-orange-400 tabular-nums">
-                  4+ Bộ Môn
+                  {publicStats ? publicStats.matchCount.toLocaleString('vi-VN') : '—'}
                 </div>
                 <div className="text-xs font-semibold text-slate-400 mt-1">
-                  Cầu lông, Pickleball, Tennis, Bóng đá
+                  Trận đấu đã ghi nhận
                 </div>
               </div>
               <div>
                 <div className="font-display text-3xl sm:text-4xl font-extrabold text-white tabular-nums">
-                  100% Minh Bạch
+                  {publicStats ? publicStats.tournamentCount.toLocaleString('vi-VN') : '—'}
                 </div>
                 <div className="text-xs font-semibold text-slate-400 mt-1">
-                  Công khai mọi trận đấu &amp; sổ quỹ CLB
+                  Giải đấu đã tạo
                 </div>
               </div>
             </div>
+            <p className="mt-4 text-[11px] text-slate-500">
+              Số liệu tổng hợp trực tiếp từ cơ sở dữ liệu hệ thống
+              {publicStats && publicStats.demoClubCount > 0
+                ? `, trong đó có ${publicStats.demoClubCount} CLB dữ liệu mẫu.`
+                : '.'}
+            </p>
           </div>
         </section>
 
@@ -452,7 +506,7 @@ export const Homepage: React.FC<HomepageProps> = ({ onOpenNewClubModal }) => {
               </div>
               <button
                 type="button"
-                onClick={onOpenNewClubModal}
+                onClick={() => openCreate('quick_setup_create_club')}
                 className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs sm:text-sm font-black transition cursor-pointer self-start md:self-auto whitespace-nowrap"
               >
                 <PlusCircle className="w-4 h-4 shrink-0" />
@@ -615,6 +669,12 @@ export const Homepage: React.FC<HomepageProps> = ({ onOpenNewClubModal }) => {
           </div>
         </section>
 
+        <AffiliateSlot
+          placement="varena:home"
+          page="/"
+          className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 border-b border-slate-800/70 bg-slate-950"
+        />
+
         <section id="pricing" className="py-14 sm:py-20 border-b border-slate-800/70 bg-slate-950">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
             <div className="max-w-2xl space-y-2">
@@ -622,25 +682,25 @@ export const Homepage: React.FC<HomepageProps> = ({ onOpenNewClubModal }) => {
                 Chi Phí Sử Dụng
               </p>
               <h2 className="font-display text-3xl sm:text-5xl font-extrabold uppercase tracking-tight text-white">
-                Miễn Phí Cho CLB Phong Trào
+                Chi Phí &amp; Điều Kiện Sử Dụng
               </h2>
               <p className="text-sm text-slate-400">
-                Toàn bộ tính năng vận hành cốt lõi đang mở miễn phí. Chỉ liên hệ khi bạn cần triển khai riêng cho tổ chức hoặc nhiều CLB.
+                Bảng giá công khai chưa được niêm yết. Bạn có thể tạo CLB để trải nghiệm, sau đó liên hệ chủ nền tảng để được thông báo điều kiện sử dụng chính thức.
               </p>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
               <div className="rounded-xl border-2 border-emerald-500/60 bg-slate-900/70 p-5 sm:p-7 flex flex-col gap-4 relative">
                 <span className="absolute top-4 right-4 text-[10px] font-black uppercase tracking-wider bg-emerald-500 text-slate-950 px-2 py-1 rounded-full">
-                  Đang áp dụng
+                  Dùng thử
                 </span>
                 <div className="space-y-1">
                   <h3 className="text-lg font-extrabold text-white">Gói CLB Phong Trào</h3>
                   <div className="flex items-baseline gap-1.5">
-                    <span className="font-display text-3xl sm:text-4xl font-extrabold text-emerald-400">Miễn phí</span>
-                    <span className="text-xs font-semibold text-slate-400">/ trọn đời</span>
+                    <span className="font-display text-3xl sm:text-4xl font-extrabold text-emerald-400">Dùng thử</span>
+                    <span className="text-xs font-semibold text-slate-400">/ điều kiện thông báo sau</span>
                   </div>
-                  <p className="text-xs text-slate-400">Dành cho hội nhóm chơi cố định, CLB nội bộ, giải hội thao cuối tuần.</p>
+                  <p className="text-xs text-slate-400">Phù hợp hội nhóm chơi cố định, CLB nội bộ, giải hội thao cuối tuần.</p>
                 </div>
                 <ul className="space-y-2 text-xs sm:text-sm text-slate-300">
                   {[
@@ -657,10 +717,10 @@ export const Homepage: React.FC<HomepageProps> = ({ onOpenNewClubModal }) => {
                 </ul>
                 <button
                   type="button"
-                  onClick={onOpenNewClubModal}
+                  onClick={() => openCreate('pricing_create_club')}
                   className="mt-auto w-full py-2.5 px-4 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs sm:text-sm font-black transition cursor-pointer"
                 >
-                  Tạo CLB Miễn Phí Ngay
+                  Tạo CLB Ngay
                 </button>
               </div>
 
@@ -669,7 +729,7 @@ export const Homepage: React.FC<HomepageProps> = ({ onOpenNewClubModal }) => {
                   <h3 className="text-lg font-extrabold text-white">Gói Tổ Chức / Doanh Nghiệp</h3>
                   <div className="flex items-baseline gap-1.5">
                     <span className="font-display text-3xl sm:text-4xl font-extrabold text-orange-400">Liên hệ</span>
-                    <span className="text-xs font-semibold text-slate-400">/ báo giá riêng</span>
+                    <span className="text-xs font-semibold text-slate-400">/ thỏa thuận riêng</span>
                   </div>
                   <p className="text-xs text-slate-400">Dành cho liên đoàn, trung tâm thể thao, chuỗi CLB hoặc đơn vị tổ chức giải.</p>
                 </div>
@@ -687,9 +747,12 @@ export const Homepage: React.FC<HomepageProps> = ({ onOpenNewClubModal }) => {
                   ))}
                 </ul>
                 <a
-                  href="https://zukatek.com/#contact"
+                  href={SITE.ownerLinks.contact}
                   target="_blank"
                   rel="noopener noreferrer"
+                  onClick={() =>
+                    trackEvent('cta_click', { screen: 'home', metadata: { cta: 'pricing_contact' } })
+                  }
                   className="mt-auto w-full py-2.5 px-4 rounded-lg border border-orange-500/60 text-orange-300 hover:bg-orange-500/10 text-xs sm:text-sm font-black text-center transition"
                 >
                   Liên Hệ Tư Vấn
@@ -711,8 +774,8 @@ export const Homepage: React.FC<HomepageProps> = ({ onOpenNewClubModal }) => {
                     5 Tính Năng Nâng Tầm Vận Hành CLB
                   </h2>
                   <p className="text-sm text-slate-400 leading-relaxed">
-                    Dựa trên nhu cầu thực tế của hàng trăm hội nhóm Cầu lông, Pickleball, Tennis và Bóng đá phong trào,
-                    đây là 5 module mở rộng giúp chủ CLB tiết kiệm tối đa thời gian quản lý.
+                    Gợi ý 5 module mở rộng dành cho các hội nhóm Cầu lông, Pickleball, Tennis và Bóng đá phong trào,
+                    giúp chủ CLB tiết kiệm thời gian quản lý.
                   </p>
                 </div>
 
@@ -768,7 +831,7 @@ export const Homepage: React.FC<HomepageProps> = ({ onOpenNewClubModal }) => {
 
               <button
                 type="button"
-                onClick={onOpenNewClubModal}
+                onClick={() => openCreate('regions_create_club')}
                 className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 text-xs sm:text-sm font-black transition cursor-pointer shrink-0 whitespace-nowrap"
               >
                 <PlusCircle className="w-4 h-4 shrink-0" />
@@ -857,7 +920,7 @@ export const Homepage: React.FC<HomepageProps> = ({ onOpenNewClubModal }) => {
                   </button>
                   <button
                     type="button"
-                    onClick={onOpenNewClubModal}
+                    onClick={() => openCreate('regions_empty_create_club')}
                     className="px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-xs font-black text-slate-950 transition cursor-pointer"
                   >
                     Tạo CLB Khu Vực Mới
@@ -867,7 +930,7 @@ export const Homepage: React.FC<HomepageProps> = ({ onOpenNewClubModal }) => {
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
                 {filteredClubs.map((club) => {
-                  const sport = inferClubSport(club);
+                  const sport = getClubSport(club);
                   return (
                     <div
                       key={club.id}
@@ -918,7 +981,10 @@ export const Homepage: React.FC<HomepageProps> = ({ onOpenNewClubModal }) => {
 
                       <button
                         type="button"
-                        onClick={() => setActiveClub(club, true)}
+                        onClick={() => {
+                          trackEvent('cta_click', { screen: 'home', metadata: { cta: 'club_enter' } });
+                          setActiveClub(club, true);
+                        }}
                         className="w-full py-2.5 px-4 rounded-lg bg-slate-900 hover:bg-emerald-500 text-slate-100 hover:text-slate-950 border border-slate-700 hover:border-emerald-400 text-xs font-extrabold transition flex items-center justify-center gap-2 cursor-pointer"
                       >
                         <span>Vào Không Gian CLB</span>
@@ -949,7 +1015,7 @@ export const Homepage: React.FC<HomepageProps> = ({ onOpenNewClubModal }) => {
             <div className="pt-2">
               <button
                 type="button"
-                onClick={onOpenNewClubModal}
+                onClick={() => openCreate('final_cta_create_club')}
                 className="inline-flex items-center justify-center gap-2.5 px-7 py-4 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-sm font-black uppercase tracking-wide transition cursor-pointer shadow-xl shadow-emerald-500/25 active:scale-95"
               >
                 <PlusCircle className="w-5 h-5" />
@@ -972,7 +1038,7 @@ export const Homepage: React.FC<HomepageProps> = ({ onOpenNewClubModal }) => {
               </h3>
               <button
                 type="button"
-                onClick={() => setLoginModalOpen(false)}
+                onClick={closeLoginModal}
                 className="p-1 text-slate-400 hover:text-white rounded-lg cursor-pointer"
               >
                 <X className="w-5 h-5" />
@@ -991,10 +1057,7 @@ export const Homepage: React.FC<HomepageProps> = ({ onOpenNewClubModal }) => {
                       type="button"
                       onClick={() => {
                         setClubAdminSession(club.id, club.adminUsername || loginUsername.trim(), adminToken);
-                        setLoginModalOpen(false);
-                        setOwnedMatches([]);
-                        setLoginUsername('');
-                        setLoginPassword('');
+                        closeLoginModal();
                         setActiveClub(club, true);
                       }}
                       className="w-full text-left p-3.5 rounded-xl border border-slate-800 bg-slate-950 hover:border-emerald-500/60 transition flex items-center justify-between gap-2 cursor-pointer"
@@ -1017,7 +1080,7 @@ export const Homepage: React.FC<HomepageProps> = ({ onOpenNewClubModal }) => {
                   </div>
                 )}
 
-                <form onSubmit={handleAdminLogin} noValidate className="space-y-3.5">
+                <form onSubmit={handleAdminLogin} noValidate autoComplete="off" className="space-y-3.5">
                   <div>
                     <label className="text-xs font-bold text-slate-300 flex items-center gap-1.5 mb-1.5">
                       <User className="w-3.5 h-3.5 text-slate-400" />
@@ -1026,7 +1089,8 @@ export const Homepage: React.FC<HomepageProps> = ({ onOpenNewClubModal }) => {
                     <input
                       type="text"
                       autoFocus
-                      autoComplete="username"
+                      autoComplete="off"
+                      name="varena-login-id"
                       value={loginUsername}
                       onChange={(e) => setLoginUsername(e.target.value)}
                       placeholder="Nhập ID quản trị CLB..."
@@ -1042,7 +1106,8 @@ export const Homepage: React.FC<HomepageProps> = ({ onOpenNewClubModal }) => {
                     <div className="relative">
                       <input
                         type={showLoginPass ? 'text' : 'password'}
-                        autoComplete="current-password"
+                        autoComplete="new-password"
+                        name="varena-login-pass"
                         value={loginPassword}
                         onChange={(e) => setLoginPassword(e.target.value)}
                         placeholder="Nhập mật khẩu..."
@@ -1062,7 +1127,7 @@ export const Homepage: React.FC<HomepageProps> = ({ onOpenNewClubModal }) => {
                   <div className="flex items-center justify-end gap-2 pt-1">
                     <button
                       type="button"
-                      onClick={() => setLoginModalOpen(false)}
+                      onClick={closeLoginModal}
                       className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold cursor-pointer"
                     >
                       Đóng

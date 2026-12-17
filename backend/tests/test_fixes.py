@@ -1,0 +1,661 @@
+"""Regression tests for the test-report fixes (P0/P1).
+
+Runs real uvicorn subprocesses against temporary SQLite databases with stdlib unittest.
+All credentials in this file are throwaway test values.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import unittest
+import uuid
+
+from tests.test_satellite import AppServer, http_request
+
+SUPER_USER = "test-super"
+SUPER_PASS = "TestSuperPass2026x"
+
+
+class FixServer:
+    @classmethod
+    def start_server(cls, **overrides):
+        env = {
+            "CMS_BASE_URL": "",
+            "CMS_SATELLITE_TOKEN": "",
+            "CMS_CALLBACK_SECRET": "",
+            "VARENA_ENV": "production",
+        }
+        env.update(overrides)
+        return AppServer(env).start()
+
+
+class FixBase(unittest.TestCase):
+    server: AppServer
+
+    @classmethod
+    def setUpClass(cls):
+        cls.server = FixServer.start_server()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.stop()
+
+    def api(self, method, path, body=None, headers=None):
+        return http_request(method, self.server.base + path, body=body, headers=headers)
+
+    def create_club(self, suffix=None, **overrides):
+        suffix = suffix or uuid.uuid4().hex[:8]
+        payload = {
+            "name": f"CLB Test {suffix}",
+            "slug": f"clb-test-{suffix}",
+            "adminUsername": f"admin_{suffix}",
+            "adminPassword": "AdminPass!2026",
+            "viewPassword": "ViewPass!2026",
+            "phone": "0900000001",
+            "description": "CLB kiểm thử",
+            "location": "TP.HCM",
+            "sport": "Cầu lông",
+            "region": "TP. Hồ Chí Minh",
+        }
+        payload.update(overrides)
+        status, body, _ = self.api("POST", "/api/clubs", body=payload)
+        self.assertEqual(status, 201, body)
+        return body
+
+    def admin_headers(self, club, username=None, password="AdminPass!2026"):
+        status, body, _ = self.api(
+            "POST",
+            "/api/clubs/login",
+            body={"username": username or club["club"]["adminUsername"], "password": password},
+        )
+        self.assertEqual(status, 200, body)
+        return {"X-Club-Token": body["adminToken"]}, body
+
+    def create_tournament(self, club_id, headers, **overrides):
+        payload = {
+            "name": "Giải test " + uuid.uuid4().hex[:6],
+            "description": "test",
+            "format": "group_stage_knockout",
+            "matchType": "doubles",
+            "startDate": "2026-01-01",
+            "endDate": "2026-01-02",
+            "groupCount": 2,
+        }
+        payload.update(overrides)
+        status, body, _ = self.api(
+            "POST", f"/api/clubs/{club_id}/tournaments", body=payload, headers=headers
+        )
+        self.assertEqual(status, 201, body)
+        return body
+
+
+class AuthAndPublicTests(FixBase):
+    def test_01_public_club_fields_and_stats(self):
+        club = self.create_club(suffix="public01")
+        status, clubs, _ = self.api("GET", "/api/clubs")
+        self.assertEqual(status, 200)
+        target = next(c for c in clubs if c["id"] == club["club"]["id"])
+        self.assertNotIn("phone", target)
+        self.assertNotIn("adminUsername", target)
+        self.assertEqual(target["sport"], "Cầu lông")
+        self.assertEqual(target["region"], "TP. Hồ Chí Minh")
+
+        status, stats, _ = self.api("GET", "/api/public/stats")
+        self.assertEqual(status, 200)
+        self.assertGreaterEqual(stats["clubCount"], 1)
+        self.assertIn("memberCount", stats)
+        self.assertIn("totalFundCollected", stats)
+
+        status, cfg, _ = self.api("GET", "/api/public/config")
+        self.assertEqual(status, 200)
+        self.assertEqual(cfg["maxTournamentGroups"], 8)
+
+    def test_02_sensitive_endpoints_require_auth(self):
+        club = self.create_club(suffix="auth02")
+        club_id = club["club"]["id"]
+        headers, _ = self.admin_headers(club)
+        tournament = self.create_tournament(club_id, headers, groupCount=1)
+        tid = tournament["id"]
+
+        for path in (
+            f"/api/clubs/{club_id}/members",
+            f"/api/clubs/{club_id}/matches",
+            f"/api/clubs/{club_id}/fund-report",
+            f"/api/clubs/{club_id}/tournaments",
+            f"/api/tournaments/{tid}",
+        ):
+            status, body, _ = self.api("GET", path)
+            self.assertEqual(status, 401, (path, body))
+
+        # View token only works for its own club.
+        status, body, _ = self.api(
+            "POST",
+            f"/api/clubs/{club_id}/verify-view",
+            body={"password": "ViewPass!2026"},
+        )
+        self.assertEqual(status, 200, body)
+        view_headers = {"X-View-Token": body["viewToken"]}
+        status, _, _ = self.api("GET", f"/api/clubs/{club_id}/members", headers=view_headers)
+        self.assertEqual(status, 200)
+
+        other = self.create_club(suffix="auth02b")
+        status, body, _ = self.api(
+            "POST",
+            f"/api/clubs/{other['club']['id']}/verify-view",
+            body={"password": "ViewPass!2026"},
+        )
+        self.assertEqual(status, 200, body)
+        status, err, _ = self.api(
+            "GET",
+            f"/api/clubs/{club_id}/members",
+            headers={"X-View-Token": body["viewToken"]},
+        )
+        self.assertEqual(status, 403, err)
+
+        # Admin token grants access to its own club.
+        status, data, _ = self.api("GET", f"/api/clubs/{club_id}/members", headers=headers)
+        self.assertEqual(status, 200, data)
+
+    def test_03_duplicate_slug_rejected(self):
+        club = self.create_club(suffix="dupe03")
+        status, body, _ = self.api(
+            "POST",
+            "/api/clubs",
+            body={
+                "name": "Trùng slug",
+                "slug": club["club"]["slug"],
+                "adminUsername": "admin_dupe03b",
+                "adminPassword": "AdminPass!2026",
+                "viewPassword": "ViewPass!2026",
+                "phone": "0900000002",
+            },
+        )
+        self.assertEqual(status, 400, body)
+        self.assertIn("Slug", body["error"])
+
+
+class SuperAdminTests(FixBase):
+    def test_01_super_login_access_audit_and_shared_fields(self):
+        status, body, _ = self.api(
+            "POST", "/api/super/login", body={"username": SUPER_USER, "password": SUPER_PASS}
+        )
+        self.assertEqual(status, 200, body)
+        super_headers = {"X-Super-Token": body["superToken"]}
+
+        club = self.create_club(suffix="super01")
+        club_id = club["club"]["id"]
+
+        # Super admin can read club workspace without club credentials.
+        status, members, _ = self.api(
+            "GET", f"/api/clubs/{club_id}/members", headers=super_headers
+        )
+        self.assertEqual(status, 200, members)
+
+        status, body, _ = self.api(
+            "POST",
+            f"/api/super/clubs/{club_id}/access-log",
+            body={"mode": "view"},
+            headers=super_headers,
+        )
+        self.assertEqual(status, 200, body)
+
+        status, logs, _ = self.api("GET", "/api/super/audit-logs", headers=super_headers)
+        self.assertEqual(status, 200, logs)
+        actions = {entry["action"] for entry in logs}
+        self.assertIn("super_login", actions)
+        self.assertIn("super_view_club", actions)
+
+        # Super-admin club creation uses same schema (sport/region/slug).
+        suffix = uuid.uuid4().hex[:8]
+        status, created, _ = self.api(
+            "POST",
+            "/api/super/clubs",
+            body={
+                "name": "CLB Super Tạo",
+                "slug": f"super-created-{suffix}",
+                "adminUsername": f"super_created_{suffix}",
+                "adminPassword": "AdminPass!2026",
+                "viewPassword": "ViewPass!2026",
+                "phone": "0900000003",
+                "sport": "Pickleball",
+                "region": "Đà Nẵng",
+            },
+            headers=super_headers,
+        )
+        self.assertEqual(status, 201, created)
+        self.assertEqual(created["sport"], "Pickleball")
+        self.assertEqual(created["region"], "Đà Nẵng")
+
+
+class SuperAdminFailFastTests(unittest.TestCase):
+    def _assert_start_fails(self, overrides, needle):
+        server = AppServer({"VARENA_ENV": "production", **overrides})
+        try:
+            with self.assertRaises(RuntimeError) as ctx:
+                server.start()
+            self.assertIn(needle, str(ctx.exception))
+        finally:
+            server.stop()
+
+    def test_missing_credentials_fail(self):
+        self._assert_start_fails(
+            {"SUPER_ADMIN_USERNAME": "", "SUPER_ADMIN_PASSWORD": ""}, "SUPER_ADMIN"
+        )
+
+    def test_weak_credentials_fail(self):
+        self._assert_start_fails(
+            {"SUPER_ADMIN_USERNAME": "root", "SUPER_ADMIN_PASSWORD": "root12345"},
+            "SUPER_ADMIN_PASSWORD",
+        )
+
+
+class TournamentRulesTests(FixBase):
+    def setUp(self):
+        self.club = self.create_club(suffix="tourn" + uuid.uuid4().hex[:4])
+        self.club_id = self.club["club"]["id"]
+        self.headers, _ = self.admin_headers(self.club)
+
+    def test_future_tournament_not_ongoing_until_start(self):
+        future = self.create_tournament(
+            self.club_id, self.headers, startDate="2099-01-01", endDate="2099-01-05"
+        )
+        self.assertEqual(future["status"], "scheduled")
+        status, body, _ = self.api(
+            "POST", f"/api/tournaments/{future['id']}/start", headers=self.headers
+        )
+        self.assertEqual(status, 400, body)
+        self.assertIn("chưa đến ngày bắt đầu", body["error"])
+
+        today = self.create_tournament(
+            self.club_id, self.headers, startDate="2026-01-01", endDate="2026-01-02"
+        )
+        self.assertEqual(today["status"], "scheduled")
+        status, body, _ = self.api(
+            "POST", f"/api/tournaments/{today['id']}/start", headers=self.headers
+        )
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["status"], "ongoing")
+
+    def test_group_limit_is_configurable_and_communicated(self):
+        status, body, _ = self.api(
+            "POST",
+            f"/api/clubs/{self.club_id}/tournaments",
+            body={"name": "Quá bảng", "groupCount": 9},
+            headers=self.headers,
+        )
+        self.assertEqual(status, 400, body)
+        self.assertIn("tối đa", body["error"])
+
+        ok = self.create_tournament(self.club_id, self.headers, groupCount=5)
+        self.assertEqual(ok["id"] > 0, True)
+
+        custom = FixServer.start_server(VARENA_MAX_TOURNAMENT_GROUPS="12")
+        try:
+            suffix = uuid.uuid4().hex[:8]
+            status, club_body, _ = http_request(
+                "POST",
+                custom.base + "/api/clubs",
+                body={
+                    "name": "CLB Custom Max",
+                    "slug": f"custom-max-{suffix}",
+                    "adminUsername": f"admin_custom_{suffix}",
+                    "adminPassword": "AdminPass!2026",
+                    "viewPassword": "ViewPass!2026",
+                    "phone": "0900000004",
+                },
+            )
+            self.assertEqual(status, 201, club_body)
+            status, login_body, _ = http_request(
+                "POST",
+                custom.base + "/api/clubs/login",
+                body={
+                    "username": f"admin_custom_{suffix}",
+                    "password": "AdminPass!2026",
+                },
+            )
+            self.assertEqual(status, 200, login_body)
+            status, body, _ = http_request(
+                "POST",
+                custom.base + f"/api/clubs/{club_body['club']['id']}/tournaments",
+                body={"name": "Bảng 10", "groupCount": 10},
+                headers={"X-Club-Token": login_body["adminToken"]},
+            )
+            self.assertEqual(status, 201, body)
+        finally:
+            custom.stop()
+
+    def test_pending_team_rules_and_scheduling(self):
+        tournament = self.create_tournament(self.club_id, self.headers, groupCount=1)
+        tid = tournament["id"]
+        status, detail, _ = self.api(
+            "GET", f"/api/tournaments/{tid}", headers=self.headers
+        )
+        self.assertEqual(status, 200, detail)
+        group_id = detail["groups"][0]["id"]
+
+        status, body, _ = self.api(
+            "POST",
+            f"/api/tournaments/{tid}/teams",
+            body={"name": "Đội chỉ có tên", "groupId": group_id},
+            headers=self.headers,
+        )
+        self.assertEqual(status, 400, body)
+        self.assertIn("chờ bổ sung", body["error"].lower())
+
+        status, pending, _ = self.api(
+            "POST",
+            f"/api/tournaments/{tid}/teams",
+            body={"name": "Đội chờ bổ sung", "groupId": group_id, "isPending": True},
+            headers=self.headers,
+        )
+        self.assertEqual(status, 201, pending)
+        self.assertTrue(pending["isPending"])
+
+        status, team1, _ = self.api(
+            "POST",
+            f"/api/tournaments/{tid}/teams",
+            body={
+                "name": "A / B",
+                "groupId": group_id,
+                "player1Name": "Nguyễn Văn A",
+                "player2Name": "Trần Văn B",
+                "level": "A-B",
+                "gender": "male",
+            },
+            headers=self.headers,
+        )
+        self.assertEqual(status, 201, team1)
+        status, team2, _ = self.api(
+            "POST",
+            f"/api/tournaments/{tid}/teams",
+            body={
+                "name": "C / D",
+                "groupId": group_id,
+                "player1Name": "Lê Văn C",
+                "player2Name": "Phạm Văn D",
+                "level": "B-C",
+                "gender": "male",
+            },
+            headers=self.headers,
+        )
+        self.assertEqual(status, 201, team2)
+        status, team3, _ = self.api(
+            "POST",
+            f"/api/tournaments/{tid}/teams",
+            body={
+                "name": "E / F",
+                "groupId": group_id,
+                "player1Name": "Võ Văn E",
+                "player2Name": "Đỗ Văn F",
+                "level": "C-D",
+                "gender": "male",
+            },
+            headers=self.headers,
+        )
+        self.assertEqual(status, 201, team3)
+
+        status, body, _ = self.api(
+            "POST",
+            f"/api/tournaments/{tid}/matches",
+            body={"groupId": group_id, "team1Id": pending["id"], "team2Id": team1["id"]},
+            headers=self.headers,
+        )
+        self.assertEqual(status, 400, body)
+
+        status, body, _ = self.api(
+            "POST", f"/api/tournaments/{tid}/auto-schedule", headers=self.headers
+        )
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["created"], 3)
+        self.assertIn("chờ bổ sung", body["message"])
+        self.assertIn("bỏ qua 1 đội", body["message"])
+
+        status, detail, _ = self.api("GET", f"/api/tournaments/{tid}", headers=self.headers)
+        self.assertTrue(all(m["team1Id"] != pending["id"] and m["team2Id"] != pending["id"] for m in detail["matches"]))
+
+    def _import_text(self):
+        male_levels = ["A"] * 5 + ["B"] * 9 + ["C"] * 5 + ["D"] * 6
+        female_levels = ["A"] * 5 + ["B"] * 9 + ["C"] * 5 + ["D"] * 6
+        lines = ["Tên,Trình độ,Giới tính"]
+        index = 0
+        for level in male_levels:
+            index += 1
+            lines.append(f"VĐV Nam {index:02d},{level},Nam")
+        index = 0
+        for level in female_levels:
+            index += 1
+            lines.append(f"VĐV Nữ {index:02d},{level},Nữ")
+        return "\n".join(lines), male_levels + female_levels
+
+    def test_bulk_import_preview_save_and_knockout_wording(self):
+        tournament = self.create_tournament(self.club_id, self.headers, groupCount=4)
+        tid = tournament["id"]
+        content, _ = self._import_text()
+
+        status, preview, _ = self.api(
+            "POST",
+            f"/api/tournaments/{tid}/import/preview",
+            body={"filename": "players.csv", "text": content, "groupCount": 4},
+            headers=self.headers,
+        )
+        self.assertEqual(status, 200, preview)
+
+        # BOM-prefixed header (common with Excel CSV exports) should also parse.
+        status, preview_bom, _ = self.api(
+            "POST",
+            f"/api/tournaments/{tid}/import/preview",
+            body={"filename": "players.csv", "text": "\ufeff" + content, "groupCount": 4},
+            headers=self.headers,
+        )
+        self.assertEqual(status, 200, preview_bom)
+        self.assertEqual(preview_bom["teamCount"], 25)
+        self.assertEqual(preview["totalPlayers"], 50)
+        self.assertEqual(preview["teamCount"], 25)
+        self.assertEqual(preview["pendingTeamCount"], 0)
+        self.assertEqual(preview["levelSummary"], {"A": 10, "B": 18, "C": 10, "D": 12})
+        self.assertEqual(preview["groupCount"], 4)
+        sizes = sorted(len(group["teams"]) for group in preview["groups"])
+        self.assertEqual(sizes, [6, 6, 6, 7])
+        for group in preview["groups"]:
+            for team in group["teams"]:
+                self.assertIsNotNone(team["player1"])
+                self.assertIsNotNone(team["player2"])
+                self.assertFalse(team["isPending"])
+
+        # Preview must not persist anything yet.
+        status, detail, _ = self.api("GET", f"/api/tournaments/{tid}", headers=self.headers)
+        self.assertEqual(len(detail["teams"]), 0)
+
+        save_payload = {
+            "groups": [
+                {
+                    "name": group["name"],
+                    "teams": [
+                        {
+                            "name": team["name"],
+                            "level": team["level"],
+                            "gender": team["gender"],
+                            "isPending": team["isPending"],
+                            "player1": team["player1"],
+                            "player2": team["player2"],
+                        }
+                        for team in group["teams"]
+                    ],
+                }
+                for group in preview["groups"]
+            ]
+        }
+        status, saved, _ = self.api(
+            "POST",
+            f"/api/tournaments/{tid}/import/save",
+            body=save_payload,
+            headers=self.headers,
+        )
+        self.assertEqual(status, 201, saved)
+        self.assertEqual(saved["createdTeams"], 25)
+        self.assertEqual(saved["createdGroups"], 4)
+
+        status, detail, _ = self.api("GET", f"/api/tournaments/{tid}", headers=self.headers)
+        self.assertEqual(len(detail["teams"]), 25)
+        self.assertTrue(all(not team["isPending"] for team in detail["teams"]))
+
+        status, schedule, _ = self.api(
+            "POST", f"/api/tournaments/{tid}/auto-schedule", headers=self.headers
+        )
+        self.assertEqual(status, 200, schedule)
+        self.assertEqual(schedule["created"], 66)
+        self.assertIn("tứ kết", schedule["message"])
+        self.assertNotIn("bán kết", schedule["message"])
+
+        # Invalid level/gender rows give clear row-level errors.
+        status, bad, _ = self.api(
+            "POST",
+            f"/api/tournaments/{tid}/import/preview",
+            body={"text": "Tên,Trình độ,Giới tính\nNguyễn X,E,Nam\nTrần Y,A,Unknown"},
+            headers=self.headers,
+        )
+        self.assertEqual(status, 400, bad)
+        self.assertIn("Dòng 2", bad["error"])
+        self.assertIn("Dòng 3", bad["error"])
+
+    def test_import_xlsx_upload(self):
+        import base64
+        import io
+        import zipfile
+
+        tournament = self.create_tournament(self.club_id, self.headers, groupCount=1)
+        rows = [
+            ("Tên", "Trình độ", "Giới tính"),
+            ("An", "A", "Nam"),
+            ("Bình", "D", "Nam"),
+            ("Cường", "B", "Nam"),
+        ]
+        sheet_rows = []
+        for r_index, row in enumerate(rows, start=1):
+            cells = []
+            for c_index, value in enumerate(row):
+                col = chr(ord("A") + c_index)
+                cells.append(f'<c r="{col}{r_index}" t="inlineStr"><is><t>{value}</t></is></c>')
+            sheet_rows.append(f'<row r="{r_index}">{"".join(cells)}</row>')
+        sheet_xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            f'<sheetData>{"".join(sheet_rows)}</sheetData></worksheet>'
+        )
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr("[Content_Types].xml", "<Types/>")
+            archive.writestr("xl/worksheets/sheet1.xml", sheet_xml)
+        encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
+
+        status, preview, _ = self.api(
+            "POST",
+            f"/api/tournaments/{tournament['id']}/import/preview",
+            body={"filename": "players.xlsx", "base64Content": encoded, "groupCount": 1},
+            headers=self.headers,
+        )
+        self.assertEqual(status, 200, preview)
+        self.assertEqual(preview["totalPlayers"], 3)
+        self.assertEqual(preview["teamCount"], 2)
+        self.assertEqual(preview["pendingTeamCount"], 1)
+
+
+class MatchAndQrTests(FixBase):
+    def setUp(self):
+        self.club = self.create_club(suffix="match" + uuid.uuid4().hex[:4])
+        self.club_id = self.club["club"]["id"]
+        self.headers, _ = self.admin_headers(self.club)
+
+    def test_match_list_envelope_counts_and_missing_fund(self):
+        status, match, _ = self.api(
+            "POST",
+            f"/api/clubs/{self.club_id}/matches",
+            body={
+                "matchType": "doubles",
+                "team1Name": "Đội 1",
+                "team2Name": "Đội 2",
+                "detailScore": "21-15",
+                "winnerTeam": 1,
+                "lossFeePerPlayer": 20000,
+            },
+            headers=self.headers,
+        )
+        self.assertEqual(status, 201, match)
+        self.assertEqual(match["totalFundCollected"], 40000)
+
+        status, data, _ = self.api(
+            "GET", f"/api/clubs/{self.club_id}/matches", headers=self.headers
+        )
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["total"], 1)
+        self.assertEqual(data["incompleteCount"], 0)
+        self.assertEqual(data["page"], 1)
+        self.assertEqual(len(data["items"]), 1)
+        self.assertEqual(data["items"][0]["expectedFund"], 40000)
+        self.assertEqual(data["items"][0]["missingFund"], 0)
+
+        # Simulate legacy/incomplete record in the temporary test DB only.
+        conn = sqlite3.connect(self.server.db_path, timeout=5)
+        try:
+            conn.execute("UPDATE matches SET total_fund_collected = 0 WHERE id = ?", (match["id"],))
+            conn.commit()
+        finally:
+            conn.close()
+
+        status, data, _ = self.api(
+            "GET", f"/api/clubs/{self.club_id}/matches", headers=self.headers
+        )
+        self.assertEqual(data["incompleteCount"], 1)
+        self.assertEqual(data["items"][0]["missingFund"], 40000)
+
+    def test_join_token_expiry_revocation(self):
+        status, created, _ = self.api(
+            "POST",
+            f"/api/clubs/{self.club_id}/join-tokens",
+            body={"ttlMinutes": 30},
+            headers=self.headers,
+        )
+        self.assertEqual(status, 201, created)
+        token = created["token"]
+        self.assertGreater(len(token), 16)
+
+        status, verified, _ = self.api(
+            "POST",
+            f"/api/clubs/{self.club_id}/verify-join-token",
+            body={"token": token},
+        )
+        self.assertEqual(status, 200, verified)
+        view_headers = {"X-View-Token": verified["viewToken"]}
+        status, _, _ = self.api("GET", f"/api/clubs/{self.club_id}/members", headers=view_headers)
+        self.assertEqual(status, 200)
+
+        status, listed, _ = self.api(
+            "GET", f"/api/clubs/{self.club_id}/join-tokens", headers=self.headers
+        )
+        self.assertEqual(status, 200, listed)
+        self.assertTrue(any(item["id"] == created["id"] and item["active"] for item in listed))
+        self.assertNotIn("token", listed[0])
+
+        status, body, _ = self.api(
+            "DELETE",
+            f"/api/clubs/{self.club_id}/join-tokens/{created['id']}",
+            headers=self.headers,
+        )
+        self.assertEqual(status, 200, body)
+
+        status, err, _ = self.api(
+            "GET", f"/api/clubs/{self.club_id}/members", headers=view_headers
+        )
+        self.assertEqual(status, 401, err)
+        status, err, _ = self.api(
+            "POST",
+            f"/api/clubs/{self.club_id}/verify-join-token",
+            body={"token": token},
+        )
+        self.assertEqual(status, 401, err)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

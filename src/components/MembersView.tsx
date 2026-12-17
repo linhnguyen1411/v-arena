@@ -16,7 +16,8 @@ interface ToastState {
 
 export const MembersView: React.FC = () => {
   const { activeClub } = useClub();
-  const { isAdminOfClub, getAuthTokenForClub } = useAuth();
+  const { isAdminOfClub, getAuthTokenForClub, getAccessTokenForClub, handleClubAccessError } = useAuth();
+  const accessToken = activeClub ? getAccessTokenForClub(activeClub.id) : undefined;
   const isClubAdmin = activeClub ? isAdminOfClub(activeClub.id) : false;
 
   const [members, setMembers] = useState<Member[]>([]);
@@ -40,15 +41,18 @@ export const MembersView: React.FC = () => {
     if (activeClub) {
       loadMembers(activeClub.id);
     }
-  }, [activeClub]);
+  }, [activeClub?.id, accessToken]);
 
   const loadMembers = async (clubId: number) => {
     try {
       setLoading(true);
-      const data = await api.getMembers(clubId);
+      const data = await api.getMembers(clubId, accessToken);
       setMembers(data);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to load members:', err);
+      handleClubAccessError(clubId, err);
+      setMembers([]);
+      showToast('error', err?.message || 'Không thể tải danh sách thành viên.');
     } finally {
       setLoading(false);
     }
@@ -349,7 +353,7 @@ export const MembersView: React.FC = () => {
                   type="tel"
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
-                  placeholder="0901234567"
+                  placeholder="Nhập số điện thoại liên hệ"
                   className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
                 />
               </div>

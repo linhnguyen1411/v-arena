@@ -96,7 +96,8 @@ function formatVietnamDateTime(dateStr: string, createdAtStr?: string): { dateLa
 
 export const FundReportView: React.FC = () => {
   const { activeClub } = useClub();
-  const { isAdminOfClub, getAuthTokenForClub } = useAuth();
+  const { isAdminOfClub, getAuthTokenForClub, getAccessTokenForClub, handleClubAccessError } = useAuth();
+  const accessToken = activeClub ? getAccessTokenForClub(activeClub.id) : undefined;
   const isClubAdmin = activeClub ? isAdminOfClub(activeClub.id) : false;
 
   const [report, setReport] = useState<FundReport | null>(null);
@@ -138,15 +139,17 @@ export const FundReportView: React.FC = () => {
     if (activeClub) {
       loadReport(activeClub.id);
     }
-  }, [activeClub]);
+  }, [activeClub?.id, accessToken]);
 
   const loadReport = async (clubId: number) => {
     try {
       setLoading(true);
-      const data = await api.getFundReport(clubId);
+      const data = await api.getFundReport(clubId, accessToken);
       setReport(data);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to load fund report:', err);
+      handleClubAccessError(clubId, err);
+      showToast('error', err?.message || 'Không thể tải báo cáo quỹ.');
     } finally {
       setLoading(false);
     }

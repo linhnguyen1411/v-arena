@@ -113,7 +113,11 @@ def _schedule_group_stage(
     order_index = 1
     for group_id, label in targets:
         group_teams = sorted(
-            (team for team in teams if team.group_id == group_id),
+            (
+                team
+                for team in teams
+                if team.group_id == group_id and not getattr(team, "is_pending", False)
+            ),
             key=lambda team: team.id,
         )
         if len(group_teams) < 2:
@@ -143,7 +147,11 @@ def _group_is_complete(matches: list[TournamentMatch], group_id: int) -> bool:
 
 def _sorted_group_teams(teams: list[TournamentTeam], group_id: int) -> list[TournamentTeam]:
     return sorted(
-        (team for team in teams if team.group_id == group_id),
+        (
+            team
+            for team in teams
+            if team.group_id == group_id and not getattr(team, "is_pending", False)
+        ),
         key=lambda team: (-team.points, -team.point_difference, -team.matches_won, team.id),
     )
 
@@ -223,6 +231,8 @@ def _schedule_group_stage_knockout(
 ) -> str | None:
     if not groups:
         return None
+    if len(groups) not in (1, 2, 4):
+        return "không hỗ trợ"
 
     standings = {group.id: _sorted_group_teams(teams, group.id) for group in groups}
     if any(len(rows) < 2 for rows in standings.values()):
@@ -305,17 +315,19 @@ def auto_generate_tournament_matches(db: Session, tournament_id: int) -> Schedul
             select(TournamentTeam).where(TournamentTeam.tournament_id == tournament_id)
         ).all()
     )
+    eligible_teams = [team for team in teams if not getattr(team, "is_pending", False)]
+    pending_count = len(teams) - len(eligible_teams)
     matches = list(_load_matches(db, tournament_id))
     creator = _MatchCreator(matches)
 
     note: str | None = None
     if tournament.format == "knockout":
-        note = _schedule_knockout(db, tournament, teams, creator)
+        note = _schedule_knockout(db, tournament, eligible_teams, creator)
     else:
-        _schedule_group_stage(db, tournament, groups, teams, creator)
+        _schedule_group_stage(db, tournament, groups, eligible_teams, creator)
         if tournament.format == "group_stage_knockout":
             note = _schedule_group_stage_knockout(
-                db, tournament, groups, teams, _load_matches(db, tournament_id), creator
+                db, tournament, groups, eligible_teams, _load_matches(db, tournament_id), creator
             )
 
     db.flush()
@@ -325,12 +337,21 @@ def auto_generate_tournament_matches(db: Session, tournament_id: int) -> Schedul
     else:
         message = "Không có trận mới để xếp."
 
+    if pending_count:
+        message += (
+            f" Đã bỏ qua {pending_count} đội chờ bổ sung (chưa thể xếp lịch)."
+        )
+
     if note == "vòng bảng":
-        message += " Nhập kết quả vòng bảng để hệ thống xếp bán kết."
+        next_round = "tứ kết" if len(groups) == 4 else "bán kết"
+        message += f" Nhập kết quả vòng bảng để hệ thống xếp {next_round}."
     elif note == "quá số đội":
         message += f" Sơ đồ hiện hỗ trợ tối đa {_MAX_KNOCKOUT_TEAMS} đội."
     elif note == "không hỗ trợ":
-        message += " Thể thức hiện hỗ trợ 1, 2 hoặc 4 bảng cho vòng loại trực tiếp."
+        message += (
+            " Thể thức vòng loại trực tiếp hiện hỗ trợ 1, 2 hoặc 4 bảng; "
+            "vui lòng điều chỉnh số bảng nếu muốn tự động xếp vòng loại trực tiếp."
+        )
     elif creator.created == 0 and tournament.format == "knockout":
         message += " Hãy nhập kết quả vòng hiện tại để xếp vòng kế tiếp."
 

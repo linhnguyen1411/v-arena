@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { trackEvent } from '../services/analytics.ts';
 import confetti from 'canvas-confetti';
 import { useClub } from '../context/ClubContext.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
@@ -230,9 +231,15 @@ function parseSingleScore(detailScore: string): { s1: string; s2: string } | nul
 
 export const QuickMatchEntry: React.FC = () => {
   const { activeClub } = useClub();
-  const { isAdminOfClub, getAuthTokenForClub } = useAuth();
+  const { isAdminOfClub, getAuthTokenForClub, getAccessTokenForClub, handleClubAccessError } = useAuth();
+  const accessToken = activeClub ? getAccessTokenForClub(activeClub.id) : undefined;
+  const MATCH_PAGE_SIZE = 20;
   const [members, setMembers] = useState<Member[]>([]);
   const [recentMatches, setRecentMatches] = useState<Match[]>([]);
+  const [matchTotal, setMatchTotal] = useState(0);
+  const [incompleteCount, setIncompleteCount] = useState(0);
+  const [matchPage, setMatchPage] = useState(1);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
@@ -267,23 +274,40 @@ export const QuickMatchEntry: React.FC = () => {
   useEffect(() => {
     if (activeClub) {
       setLossFee(activeClub.defaultLossFeePerPlayer || 20000);
-      loadClubData(activeClub.id);
+      loadClubData(activeClub.id, 1);
     }
-  }, [activeClub]);
+  }, [activeClub?.id, accessToken]);
 
-  const loadClubData = async (clubId: number) => {
+  const loadClubData = async (clubId: number, page: number = 1) => {
     try {
-      setLoading(true);
+      if (page === 1) setLoading(true);
+      else setLoadingMore(true);
       const [membersData, matchesData] = await Promise.all([
-        api.getMembers(clubId),
-        api.getMatches(clubId),
+        api.getMembers(clubId, accessToken),
+        api.getMatches(clubId, accessToken, page, MATCH_PAGE_SIZE),
       ]);
       setMembers(membersData);
-      setRecentMatches(matchesData);
-    } catch (err) {
+      setRecentMatches((current) =>
+        page === 1
+          ? matchesData.items
+          : [...current, ...matchesData.items.filter((item) => !current.some((m) => m.id === item.id))]
+      );
+      setMatchTotal(matchesData.total);
+      setIncompleteCount(matchesData.incompleteCount);
+      setMatchPage(matchesData.page);
+    } catch (err: any) {
       console.error('Failed to load match data:', err);
+      handleClubAccessError(clubId, err);
+      if (page === 1) {
+        setMembers([]);
+        setRecentMatches([]);
+        setMatchTotal(0);
+        setIncompleteCount(0);
+      }
+      setErrorMsg(err?.message || 'Không thể tải dữ liệu trận đấu.');
     } finally {
-      setLoading(false);
+      if (page === 1) setLoading(false);
+      else setLoadingMore(false);
     }
   };
 
@@ -383,6 +407,10 @@ export const QuickMatchEntry: React.FC = () => {
       };
 
       await api.createMatch(activeClub.id, payload, getAuthTokenForClub(activeClub.id));
+      trackEvent('game_complete', {
+        screen: 'club:quick-match',
+        metadata: { matchType },
+      });
 
       confetti({
         particleCount: 75,
@@ -397,7 +425,7 @@ export const QuickMatchEntry: React.FC = () => {
       setScoreTeam1('');
       setScoreTeam2('');
 
-      await loadClubData(activeClub.id);
+      await loadClubData(activeClub.id, 1);
     } catch (err: any) {
       console.error('Error submitting match:', err);
       setErrorMsg(err.message || 'Không thể ghi nhận trận đấu. Vui lòng thử lại.');
@@ -413,7 +441,7 @@ export const QuickMatchEntry: React.FC = () => {
 
     try {
       await api.deleteMatch(activeClub.id, matchId, getAuthTokenForClub(activeClub.id));
-      await loadClubData(activeClub.id);
+      await loadClubData(activeClub.id, 1);
     } catch (err: any) {
       setErrorMsg(err.message || 'Chỉ Admin mới có quyền xóa trận đấu.');
     }
@@ -719,8 +747,13 @@ export const QuickMatchEntry: React.FC = () => {
         <div className="flex items-center justify-between px-1">
           <h3 className="text-sm font-extrabold text-white flex items-center gap-1.5">
             <Flame className="w-4 h-4 text-amber-400 shrink-0" />
-            <span>Trận Đấu Vừa Diễn Ra ({recentMatches.length})</span>
+            <span>Trận Đấu Vừa Diễn Ra ({matchTotal})</span>
           </h3>
+          {incompleteCount > 0 && (
+            <span className="text-[10px] font-bold text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-full px-2 py-0.5">
+              {incompleteCount} trận thiếu quỹ
+            </span>
+          )}
           {!isClubAdmin && (
             <span className="text-[10px] text-slate-500">Chế độ xem</span>
           )}
@@ -734,7 +767,7 @@ export const QuickMatchEntry: React.FC = () => {
               Chưa có trận nào được ghi nhận. Hãy nhập trận đầu tiên ở trên!
             </div>
           ) : (
-            recentMatches.slice(0, 15).map((m) => {
+            recentMatches.map((m) => {
               const isT1Winner = m.winnerTeam === 1;
               const loserName = isT1Winner ? m.team2Name : m.team1Name;
               const parsed = parseSingleScore(m.detailScore);
@@ -847,11 +880,31 @@ export const QuickMatchEntry: React.FC = () => {
                           +{m.totalFundCollected.toLocaleString('vi-VN')}đ
                         </span>
                       )}
+                      {m.missingFund > 0 && (
+                        <span
+                          className="font-bold text-rose-300 bg-rose-500/15 border border-rose-500/30 px-1.5 py-0.5 rounded"
+                          title={`Dự kiến thu ${m.expectedFund.toLocaleString('vi-VN')}đ`}
+                        >
+                          Thiếu {m.missingFund.toLocaleString('vi-VN')}đ
+                        </span>
+                      )}
                     </div>
                   </div>
                 </div>
               );
             })
+          )}
+          {!loading && recentMatches.length < matchTotal && (
+            <button
+              type="button"
+              onClick={() => activeClub && loadClubData(activeClub.id, matchPage + 1)}
+              disabled={loadingMore}
+              className="w-full py-2.5 rounded-xl bg-slate-900 border border-slate-800 hover:border-slate-700 text-xs font-bold text-slate-200 transition cursor-pointer disabled:opacity-50"
+            >
+              {loadingMore
+                ? 'Đang tải thêm...'
+                : `Xem thêm (${recentMatches.length}/${matchTotal} trận)`}
+            </button>
           )}
         </div>
       </div>

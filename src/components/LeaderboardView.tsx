@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import confetti from 'canvas-confetti';
 import { useClub } from '../context/ClubContext.tsx';
+import { useAuth } from '../context/AuthContext.tsx';
 import { Member } from '../types/index.ts';
 import { api } from '../services/api.ts';
 import { 
@@ -10,23 +11,29 @@ import {
 
 export const LeaderboardView: React.FC = () => {
   const { activeClub } = useClub();
+  const { getAccessTokenForClub, handleClubAccessError } = useAuth();
+  const accessToken = activeClub ? getAccessTokenForClub(activeClub.id) : undefined;
   const [members, setMembers] = useState<Member[]>([]);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [activeSection, setActiveSection] = useState<'winrate' | 'fund_losses'>('winrate');
 
   useEffect(() => {
     if (activeClub) {
       loadMembers(activeClub.id);
     }
-  }, [activeClub]);
+  }, [activeClub?.id, accessToken]);
 
   const loadMembers = async (clubId: number) => {
     try {
       setLoading(true);
-      const data = await api.getMembers(clubId);
+      setLoadError(null);
+      const data = await api.getMembers(clubId, accessToken);
       setMembers(data);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to load leaderboard:', err);
+      handleClubAccessError(clubId, err);
+      setLoadError(err?.message || 'Không thể tải bảng vinh danh.');
     } finally {
       setLoading(false);
     }
@@ -152,6 +159,10 @@ export const LeaderboardView: React.FC = () => {
               ))}
             </div>
           </div>
+        </div>
+      ) : loadError ? (
+        <div className="bg-rose-500/10 border border-rose-500/30 rounded-2xl p-6 text-center text-xs font-semibold text-rose-300">
+          {loadError}
         </div>
       ) : members.length === 0 ? (
         <div className="bg-slate-900 border border-slate-800 rounded-2xl p-8 text-center space-y-1.5">

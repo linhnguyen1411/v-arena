@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import confetti from 'canvas-confetti';
 import { useClub } from '../context/ClubContext.tsx';
+import { useAuth } from '../context/AuthContext.tsx';
 import { Member } from '../types/index.ts';
 import { api } from '../services/api.ts';
 import { Cake, PartyPopper, Sparkles } from 'lucide-react';
@@ -59,6 +60,8 @@ function celebrate() {
 
 export const BirthdayBanner: React.FC = () => {
   const { activeClub } = useClub();
+  const { getAccessTokenForClub, handleClubAccessError } = useAuth();
+  const accessToken = activeClub ? getAccessTokenForClub(activeClub.id) : undefined;
   const [members, setMembers] = useState<Member[]>([]);
 
   useEffect(() => {
@@ -68,18 +71,21 @@ export const BirthdayBanner: React.FC = () => {
     if (!activeClub) return;
 
     api
-      .getMembers(activeClub.id)
+      .getMembers(activeClub.id, accessToken)
       .then((data) => {
         if (!cancelled) setMembers(data);
       })
-      .catch(() => {
-        if (!cancelled) setMembers([]);
+      .catch((err) => {
+        if (!cancelled) {
+          handleClubAccessError(activeClub.id, err);
+          setMembers([]);
+        }
       });
 
     return () => {
       cancelled = true;
     };
-  }, [activeClub?.id]);
+  }, [activeClub?.id, accessToken]);
 
   const birthdayMembers = useMemo(() => {
     const today = getVietnamMonthDay();

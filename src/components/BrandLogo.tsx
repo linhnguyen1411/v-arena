@@ -1,4 +1,5 @@
 import React from 'react';
+import { SITE } from '../config/site.ts';
 
 interface BrandLogoProps {
   size?: 'sm' | 'md' | 'lg';
@@ -13,6 +14,9 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
 }) => {
   const iconDim = size === 'sm' ? 'w-8 h-8' : size === 'lg' ? 'w-11 h-11' : 'w-9 h-9';
   const textSize = size === 'sm' ? 'text-xl' : size === 'lg' ? 'text-3xl' : 'text-2xl';
+  const [firstPart, ...restParts] = SITE.brandName.split('-');
+  const hasSplit = restParts.length > 0 && firstPart.length > 0;
+  const accentPart = restParts.join('-');
 
   return (
     <span className={`inline-flex items-center gap-2.5 select-none ${className}`}>
@@ -47,7 +51,13 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
         <span
           className={`font-display font-extrabold tracking-wide uppercase leading-none text-white whitespace-nowrap ${textSize}`}
         >
-          V-<span className="text-emerald-400">ARENA</span>
+          {hasSplit ? (
+            <>
+              {firstPart}-<span className="text-emerald-400">{accentPart}</span>
+            </>
+          ) : (
+            SITE.brandName
+          )}
         </span>
       )}
     </span>

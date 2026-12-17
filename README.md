@@ -17,15 +17,13 @@ Mở http://localhost:5173 — API docs ở http://127.0.0.1:8000/docs. Nếu c�
 
 Nếu đã cài đặt trước đó, chỉ cần `npm run dev`.
 
-## Tài khoản demo
+## Tài khoản & mật khẩu
 
-| CLB | Đường dẫn | Admin ID | Mật khẩu Admin | Mật khẩu xem CLB |
-| --- | --- | --- | --- | --- |
-| V-ARENA Cầu Lông Quận 7 | `/v-arena-quan-7` | `arena` | `arena123` | `xem2026` |
-| Cầu Lông Bình Thạnh | `/cau-long-binh-thanh` | `binhthanh` | `bt123` | `xem2026` |
-| Cầu Lông Thủ Đức | `/cau-long-thu-duc` | `thuduc` | `td123` | `xem2026` |
+Ứng dụng **không mang sẵn mật khẩu mặc định nào trong mã nguồn**:
 
-Trang chủ cho phép đăng nhập Admin trực tiếp bằng ID/mật khẩu, hoặc vào CLB bằng mật khẩu xem.
+- Super Admin bắt buộc lấy từ biến môi trường `SUPER_ADMIN_USERNAME` và `SUPER_ADMIN_PASSWORD` (tối thiểu 12 ký tự, có chữ và số). Backend sẽ dừng ngay khi khởi động nếu thiếu hoặc quá yếu.
+- Seed dữ liệu demo chỉ chạy khi đặt `VARENA_DEMO_ADMIN_PASSWORD` và `VARENA_DEMO_VIEW_PASSWORD` (hai mật khẩu phải khác nhau).
+- Trang chủ cho phép đăng nhập Admin trực tiếp bằng ID/mật khẩu CLB, hoặc vào CLB bằng mật khẩu xem. Admin CLB có thể tạo QR vào nhanh có thời hạn và thu hồi được; mặc định QR chỉ mở trang CLB và vẫn yêu cầu mật khẩu.
 
 ## Dữ liệu mẫu
 
@@ -43,7 +41,7 @@ Hai CLB còn lại có dữ liệu nhỏ hơn để kiểm tra chuyển đổi C
 backend/
   app/
     main.py          # FastAPI app, CORS, SPA fallback
-    models.py        # 9 bảng SQLAlchemy
+    models.py        # SQLAlchemy models
     schemas.py       # Pydantic schema (camelCase cho frontend)
     services.py      # báo cáo quỹ + tính bảng xếp hạng giải
     security.py      # hash mật khẩu, token Admin/View
@@ -73,3 +71,13 @@ Sau khi `npm run build`, chạy `backend/.venv/bin/uvicorn app.main:app --app-di
 - Database nằm ở `backend/varena.db`, được tạo tự động. Xoá file này rồi chạy lại backend để seed mới.
 - Token Admin/View được ký HMAC và lưu trong `localStorage`; toàn bộ hệ thống chạy độc lập, không phụ thuộc dịch vụ ngoài.
 - Mật khẩu được hash bằng `scrypt` với salt riêng cho từng CLB.
+
+## Satellite CMS & Affiliate Hooks
+
+V-ARENA là satellite của CMS chính với service key `varena`: manifest `GET /api/v1/manifest`, health `GET /api/v1/health`, analytics `POST /api/v1/analytics/events`, placement `varena:home` / `varena:tool-result`, click qua `/api/v1/affiliate/click`. Toàn bộ tài liệu API, biến môi trường, bảo mật, phân tách dữ liệu test/demo và handoff report ở [docs/SATELLITE-CMS.md](docs/SATELLITE-CMS.md).
+
+Chạy kiểm thử contract backend:
+
+```bash
+cd backend && .venv/Scripts/python.exe -m unittest tests.test_satellite
+```

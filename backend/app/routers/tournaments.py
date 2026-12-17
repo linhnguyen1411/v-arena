@@ -1,10 +1,15 @@
+from datetime import date
+
 from fastapi import APIRouter, Depends, HTTPException, Request
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from .. import config
 from ..database import get_db
 from ..models import Club, Member, Tournament, TournamentGroup, TournamentMatch, TournamentTeam
 from ..schemas import (
+    ImportFileRequest,
+    ImportSaveRequest,
     TournamentCreate,
     TournamentGroupOut,
     TournamentMatchCreate,
@@ -15,11 +20,22 @@ from ..schemas import (
     TournamentTeamCreate,
     TournamentTeamOut,
 )
-from ..security import require_club_admin, vietnam_today
+from ..security import require_club_access, require_club_admin, vietnam_today
 from ..services import recompute_member_stats, recompute_tournament_team_stats
+from ..tournament_import import (
+    LEVEL_SCORE,
+    ImportValidationError,
+    build_import_preview,
+    normalize_gender,
+    normalize_level,
+    parse_players,
+)
 from ..tournament_scheduler import auto_generate_tournament_matches
 
 router = APIRouter(tags=["tournaments"])
+
+_MANUAL_LEVELS = set(LEVEL_SCORE.keys())
+_MANUAL_GENDERS = {"", "male", "female", "other", "mixed"}
 
 
 def _get_tournament(db: Session, tournament_id: int) -> Tournament:
@@ -38,13 +54,64 @@ def require_tournament_admin(
     return require_club_admin(request, tournament.club_id)
 
 
+def _parse_iso_date(value: str | None) -> date | None:
+    if not value or not str(value).strip():
+        return None
+    try:
+        return date.fromisoformat(str(value).strip())
+    except ValueError:
+        return None
+
+
+def _effective_status(tournament: Tournament) -> str:
+    status = tournament.status or "ongoing"
+    start = _parse_iso_date(tournament.start_date)
+    if status == "ongoing" and start is not None and start > vietnam_today():
+        return "scheduled"
+    return status
+
+
+def _tournament_out(tournament: Tournament) -> TournamentOut:
+    data = TournamentOut.model_validate(tournament)
+    data.status = _effective_status(tournament)
+    return data
+
+
+def _group_label(index: int) -> str:
+    return f"Bảng {chr(ord('A') + index)}"
+
+
+def _validate_group_count(value: int | None) -> int:
+    try:
+        group_count = int(value if value is not None else 1)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="Số bảng không hợp lệ") from exc
+    if group_count < 1:
+        raise HTTPException(status_code=400, detail="Số bảng phải ít nhất là 1")
+    if group_count > config.MAX_TOURNAMENT_GROUPS:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Số bảng tối đa hiện tại là {config.MAX_TOURNAMENT_GROUPS} bảng. "
+                "Có thể cấu hình qua biến môi trường VARENA_MAX_TOURNAMENT_GROUPS."
+            ),
+        )
+    return group_count
+
+
 @router.get("/clubs/{club_id}/tournaments", response_model=list[TournamentOut])
-def list_tournaments(club_id: int, db: Session = Depends(get_db)):
-    return db.scalars(
+def list_tournaments(
+    club_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    require_club_access(request, club_id, db)
+    rows = db.scalars(
         select(Tournament)
         .where(Tournament.club_id == club_id)
         .order_by(Tournament.id.desc())
     ).all()
+    return [_tournament_out(row) for row in rows]
 
 
 @router.post("/clubs/{club_id}/tournaments", response_model=TournamentOut, status_code=201)
@@ -58,6 +125,19 @@ def create_tournament(
         raise HTTPException(status_code=404, detail="Không tìm thấy câu lạc bộ")
     if not payload.name or not payload.name.strip():
         raise HTTPException(status_code=400, detail="Tên giải đấu là bắt buộc")
+    group_count = _validate_group_count(payload.group_count)
+
+    today = vietnam_today()
+    start_date = (payload.start_date or "").strip() or today.isoformat()
+    if _parse_iso_date(start_date) is None:
+        raise HTTPException(
+            status_code=400, detail="Ngày bắt đầu không hợp lệ (định dạng YYYY-MM-DD)"
+        )
+    end_date = (payload.end_date or "").strip()
+    if end_date and _parse_iso_date(end_date) is None:
+        raise HTTPException(
+            status_code=400, detail="Ngày kết thúc không hợp lệ (định dạng YYYY-MM-DD)"
+        )
 
     tournament = Tournament(
         club_id=club_id,
@@ -66,10 +146,10 @@ def create_tournament(
         sport=(payload.sport or "Cầu lông").strip(),
         format=payload.format or "group_stage_knockout",
         match_type=payload.match_type or "doubles",
-        status="ongoing",
+        status="scheduled",
         prize_pool=payload.prize_pool or "Cúp vô địch + Tiền thưởng",
-        start_date=payload.start_date or vietnam_today().isoformat(),
-        end_date=payload.end_date or "",
+        start_date=start_date,
+        end_date=end_date,
         rules_note=payload.rules_note or "Thi đấu 1 trận quyết định (21 điểm).",
         champion_team="Chờ xác định",
         runner_up_team="Chờ xác định",
@@ -78,23 +158,27 @@ def create_tournament(
     db.add(tournament)
     db.flush()
 
-    group_count = max(1, min(int(payload.group_count or 2), 6))
     for index in range(group_count):
         db.add(
             TournamentGroup(
                 tournament_id=tournament.id,
-                name=f"Bảng {chr(ord('A') + index)}",
+                name=_group_label(index),
             )
         )
 
     db.commit()
     db.refresh(tournament)
-    return tournament
+    return _tournament_out(tournament)
 
 
 @router.get("/tournaments/{tournament_id}")
-def get_tournament_detail(tournament_id: int, db: Session = Depends(get_db)):
+def get_tournament_detail(
+    tournament_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+):
     tournament = _get_tournament(db, tournament_id)
+    require_club_access(request, tournament.club_id, db)
     groups = db.scalars(
         select(TournamentGroup)
         .where(TournamentGroup.tournament_id == tournament_id)
@@ -117,11 +201,34 @@ def get_tournament_detail(tournament_id: int, db: Session = Depends(get_db)):
     ).all()
 
     return {
-        "tournament": TournamentOut.model_validate(tournament),
+        "tournament": _tournament_out(tournament),
         "groups": [TournamentGroupOut.model_validate(group) for group in groups],
         "teams": [TournamentTeamOut.model_validate(team) for team in teams],
         "matches": [TournamentMatchOut.model_validate(match) for match in matches],
     }
+
+
+@router.post("/tournaments/{tournament_id}/start", response_model=TournamentOut)
+def start_tournament(
+    tournament_id: int,
+    db: Session = Depends(get_db),
+    _admin: dict = Depends(require_tournament_admin),
+):
+    tournament = _get_tournament(db, tournament_id)
+    start = _parse_iso_date(tournament.start_date)
+    today = vietnam_today()
+    if start is not None and start > today:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Giải đấu chưa đến ngày bắt đầu ({start.strftime('%d/%m/%Y')}). "
+                "Không thể chuyển sang trạng thái Đang diễn ra."
+            ),
+        )
+    tournament.status = "ongoing"
+    db.commit()
+    db.refresh(tournament)
+    return _tournament_out(tournament)
 
 
 def _resolve_team_player(
@@ -140,6 +247,29 @@ def _resolve_team_player(
             detail="Thành viên được chọn không thuộc câu lạc bộ của giải",
         )
     return member.id, None
+
+
+def _normalize_team_level(value: str | None) -> str:
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    parts = [part.strip().upper() for part in raw.replace("/", "-").split("-") if part.strip()]
+    if not parts or any(part not in _MANUAL_LEVELS for part in parts):
+        raise HTTPException(
+            status_code=400,
+            detail="Trình độ đội chỉ nhận A, B, C, D (hoặc tổ hợp như A-B)",
+        )
+    return "-".join(parts)
+
+
+def _normalize_team_gender(value: str | None) -> str:
+    raw = str(value or "").strip().lower()
+    if raw not in _MANUAL_GENDERS:
+        raise HTTPException(
+            status_code=400,
+            detail="Giới tính đội chỉ nhận male, female, other hoặc mixed",
+        )
+    return raw
 
 
 @router.post("/tournaments/{tournament_id}/teams", response_model=TournamentTeamOut, status_code=201)
@@ -166,6 +296,45 @@ def add_tournament_team(
     if player1_id is not None and player1_id == player2_id:
         raise HTTPException(status_code=400, detail="Một VĐV không thể thi đấu ở cả hai vị trí")
 
+    has_p1 = player1_id is not None or bool(player1_name)
+    has_p2 = player2_id is not None or bool(player2_name)
+    if not has_p1 and not has_p2 and not payload.is_pending:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Không thể tạo đội chỉ có tên mà chưa có VĐV. "
+                "Hãy thêm VĐV hoặc đánh dấu đội 'Chờ bổ sung' (đội chờ bổ sung sẽ không được xếp lịch)."
+            ),
+        )
+    if tournament.match_type == "doubles" and not (has_p1 and has_p2) and not payload.is_pending:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Cặp đôi cần đủ 2 VĐV để xếp lịch. Nếu chưa đủ người, hãy đánh dấu đội 'Chờ bổ sung'."
+            ),
+        )
+
+    level = _normalize_team_level(payload.level)
+    if not level:
+        member_levels = []
+        for member_id in (player1_id, player2_id):
+            member = db.get(Member, member_id) if member_id else None
+            if member is not None and member.level:
+                member_levels.append(member.level)
+        if member_levels:
+            ordered = sorted(member_levels, key=lambda item: LEVEL_SCORE.get(item, 0), reverse=True)
+            level = "-".join(dict.fromkeys(ordered))
+
+    gender = _normalize_team_gender(payload.gender)
+    if not gender:
+        member_genders = []
+        for member_id in (player1_id, player2_id):
+            member = db.get(Member, member_id) if member_id else None
+            if member is not None and member.gender:
+                member_genders.append(member.gender)
+        if member_genders:
+            gender = member_genders[0] if len(set(member_genders)) == 1 else "mixed"
+
     team = TournamentTeam(
         tournament_id=tournament_id,
         group_id=payload.group_id,
@@ -174,6 +343,9 @@ def add_tournament_team(
         player2_id=player2_id,
         player1_name=player1_name,
         player2_name=player2_name,
+        level=level,
+        gender=gender,
+        is_pending=bool(payload.is_pending),
         points=0,
         matches_played=0,
         matches_won=0,
@@ -206,6 +378,27 @@ def add_tournament_match(
         if group is None or group.tournament_id != tournament_id:
             raise HTTPException(status_code=400, detail="Bảng đấu không hợp lệ")
 
+    for team_id in (payload.team1_id, payload.team2_id):
+        if team_id is None:
+            continue
+        team = db.get(TournamentTeam, team_id)
+        if team is None or team.tournament_id != tournament_id:
+            raise HTTPException(status_code=400, detail="Đội thi đấu không thuộc giải")
+        if team.is_pending:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Đội '{team.name}' đang chờ bổ sung VĐV nên không thể xếp lịch thi đấu. "
+                    "Vui lòng bổ sung đủ người trước."
+                ),
+            )
+    if (
+        payload.team1_id is not None
+        and payload.team2_id is not None
+        and payload.team1_id == payload.team2_id
+    ):
+        raise HTTPException(status_code=400, detail="Hai đội trong một trận phải khác nhau")
+
     match = TournamentMatch(
         tournament_id=tournament_id,
         group_id=payload.group_id,
@@ -234,6 +427,217 @@ def auto_schedule_tournament(
     result = auto_generate_tournament_matches(db, tournament_id)
     db.commit()
     return {"created": result.created, "message": result.message}
+
+
+@router.post("/tournaments/{tournament_id}/import/preview")
+def preview_tournament_import(
+    tournament_id: int,
+    payload: ImportFileRequest,
+    db: Session = Depends(get_db),
+    _admin: dict = Depends(require_tournament_admin),
+):
+    _get_tournament(db, tournament_id)
+    mode = (payload.mode or "balanced").strip().lower()
+    if mode != "balanced":
+        raise HTTPException(
+            status_code=400,
+            detail="Chế độ ghép cặp hiện hỗ trợ 'balanced' (cân bằng theo trình độ và giới tính)",
+        )
+    try:
+        players = parse_players(
+            filename=payload.filename,
+            text=payload.text,
+            base64_content=payload.base64_content,
+        )
+        return build_import_preview(
+            players,
+            group_count=payload.group_count,
+            max_groups=config.MAX_TOURNAMENT_GROUPS,
+        )
+    except ImportValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/tournaments/{tournament_id}/import/save", status_code=201)
+def save_tournament_import(
+    tournament_id: int,
+    payload: ImportSaveRequest,
+    db: Session = Depends(get_db),
+    _admin: dict = Depends(require_tournament_admin),
+):
+    tournament = _get_tournament(db, tournament_id)
+    groups_in = payload.groups or []
+    if not groups_in:
+        raise HTTPException(status_code=400, detail="Chưa có dữ liệu bảng đấu để lưu")
+    if len(groups_in) > config.MAX_TOURNAMENT_GROUPS:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Số bảng tối đa hiện tại là {config.MAX_TOURNAMENT_GROUPS} bảng. "
+                "Có thể cấu hình qua biến môi trường VARENA_MAX_TOURNAMENT_GROUPS."
+            ),
+        )
+
+    existing_teams = int(
+        db.scalar(
+            select(func.count(TournamentTeam.id)).where(
+                TournamentTeam.tournament_id == tournament_id
+            )
+        )
+        or 0
+    )
+    existing_matches = int(
+        db.scalar(
+            select(func.count(TournamentMatch.id)).where(
+                TournamentMatch.tournament_id == tournament_id
+            )
+        )
+        or 0
+    )
+    if existing_teams or existing_matches:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Giải đấu đã có đội hoặc lịch thi đấu. "
+                "Không thể nhập hàng loạt đè lên dữ liệu hiện có."
+            ),
+        )
+
+    prepared_groups: list[tuple[str, list[dict]]] = []
+    total_teams = 0
+    pending_total = 0
+    for group_index, group_in in enumerate(groups_in):
+        group_name = (group_in.name or "").strip() or _group_label(group_index)
+        if len(group_name) > 50:
+            raise HTTPException(status_code=400, detail="Tên bảng tối đa 50 ký tự")
+        prepared_teams: list[dict] = []
+        for team_in in group_in.teams or []:
+            players_in = [player for player in (team_in.player1, team_in.player2) if player is not None]
+            resolved: list[tuple[int | None, str | None, str, str]] = []
+            for player in players_in:
+                name = (player.name or "").strip()
+                member_id = player.member_id
+                if not name and member_id is None:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Mỗi VĐV trong đội cần có tên hoặc mã thành viên",
+                    )
+                level = normalize_level(player.level)
+                if player.level and level is None:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Trình độ VĐV '{name or member_id}' không hợp lệ (chỉ nhận A, B, C hoặc D)",
+                    )
+                gender = normalize_gender(player.gender)
+                if player.gender and gender is None:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Giới tính VĐV '{name or member_id}' không hợp lệ (Nam/Nữ/Khác)",
+                    )
+                if member_id is not None:
+                    member = db.get(Member, member_id)
+                    if member is None or member.club_id != tournament.club_id:
+                        raise HTTPException(
+                            status_code=400,
+                            detail="Thành viên được chọn không thuộc câu lạc bộ của giải",
+                        )
+                    name = name or member.name
+                resolved.append((member_id, name or None, level or "", gender or ""))
+
+            if len(resolved) > 2:
+                raise HTTPException(status_code=400, detail="Mỗi đội tối đa 2 VĐV")
+            has_player = any(name or member_id for member_id, name, _, _ in resolved)
+            if not has_player and not team_in.is_pending:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        "Không thể lưu đội chỉ có tên mà chưa có VĐV. "
+                        "Hãy đánh dấu đội 'Chờ bổ sung' nếu muốn giữ tên đội."
+                    ),
+                )
+            needs_partner = tournament.match_type == "doubles" and len(resolved) < 2
+            is_pending = bool(team_in.is_pending) or needs_partner
+            if is_pending:
+                pending_total += 1
+
+            player_names = [name for _, name, _, _ in resolved if name]
+            default_name = " / ".join(player_names) if player_names else "Đội chờ bổ sung"
+            team_name = (team_in.name or "").strip() or default_name
+            if len(team_name) > 255:
+                raise HTTPException(status_code=400, detail="Tên đội tối đa 255 ký tự")
+
+            level = _normalize_team_level(team_in.level)
+            if not level:
+                levels = [level_item for _, _, level_item, _ in resolved if level_item]
+                if levels:
+                    ordered = sorted(levels, key=lambda item: LEVEL_SCORE.get(item, 0), reverse=True)
+                    level = "-".join(dict.fromkeys(ordered))
+            gender = _normalize_team_gender(team_in.gender)
+            if not gender:
+                genders = [gender_item for _, _, _, gender_item in resolved if gender_item]
+                if genders:
+                    gender = genders[0] if len(set(genders)) == 1 else "mixed"
+
+            p1 = resolved[0] if len(resolved) > 0 else (None, None, "", "")
+            p2 = resolved[1] if len(resolved) > 1 else (None, None, "", "")
+            prepared_teams.append(
+                {
+                    "name": team_name,
+                    "player1_id": p1[0],
+                    "player1_name": p1[1],
+                    "player2_id": p2[0],
+                    "player2_name": p2[1],
+                    "level": level,
+                    "gender": gender,
+                    "is_pending": is_pending,
+                }
+            )
+            total_teams += 1
+        prepared_groups.append((group_name, prepared_teams))
+
+    if total_teams == 0:
+        raise HTTPException(status_code=400, detail="Chưa có đội nào để lưu")
+
+    old_groups = db.scalars(
+        select(TournamentGroup).where(TournamentGroup.tournament_id == tournament_id)
+    ).all()
+    for old_group in old_groups:
+        db.delete(old_group)
+    db.flush()
+
+    created_groups = 0
+    for group_name, teams_data in prepared_groups:
+        group = TournamentGroup(tournament_id=tournament_id, name=group_name)
+        db.add(group)
+        db.flush()
+        created_groups += 1
+        for team_data in teams_data:
+            db.add(
+                TournamentTeam(
+                    tournament_id=tournament_id,
+                    group_id=group.id,
+                    **team_data,
+                    points=0,
+                    matches_played=0,
+                    matches_won=0,
+                    matches_lost=0,
+                    sets_won=0,
+                    sets_lost=0,
+                    point_difference=0,
+                    rank=0,
+                )
+            )
+    db.commit()
+    message = f"Đã tạo {total_teams} đội trong {created_groups} bảng."
+    if pending_total:
+        message += f" Có {pending_total} đội chờ bổ sung (không được xếp lịch)."
+    return {
+        "success": True,
+        "createdGroups": created_groups,
+        "createdTeams": total_teams,
+        "pendingTeamCount": pending_total,
+        "message": message,
+    }
 
 
 @router.put("/tournaments/{tournament_id}/matches/{match_id}", response_model=TournamentMatchOut)
@@ -282,4 +686,4 @@ def update_tournament_podium(
 
     db.commit()
     db.refresh(tournament)
-    return tournament
+    return _tournament_out(tournament)
