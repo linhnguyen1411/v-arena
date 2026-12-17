@@ -26,7 +26,7 @@ Brand, domain, hotline, public/admin URL and CMS credentials are configured via 
 | `VARENA_ADMIN_URL` | `{VARENA_PUBLIC_URL}/super-admin` | Admin URL |
 | `VARENA_BRAND_NAME` | `V-ARENA` | Display name |
 | `VARENA_BRAND_OWNER` | `House & Life` | Brand owner |
-| `VARENA_HOTLINE` | `0947 92 43 43` | Hotline shown in footer |
+| `VARENA_HOTLINE` | `0905 777 594` | Hotline shown in footer |
 | `CMS_BASE_URL` | empty | Main CMS base URL (server-side only) |
 | `CMS_SATELLITE_TOKEN` | empty | Bearer token for V-ARENA → CMS requests (`Authorization: Bearer ...`) |
 | `CMS_CALLBACK_SECRET` | empty | Shared secret for CMS → V-ARENA protected endpoints (`X-CMS-Token` or `Authorization: Bearer`) |
@@ -44,7 +44,7 @@ Secrets (`CMS_SATELLITE_TOKEN`, `CMS_CALLBACK_SECRET`) are read only on the serv
 | `VITE_BRAND_NAME` | `V-ARENA` | Brand name |
 | `VITE_BRAND_OWNER` | `House & Life` | Brand owner |
 | `VITE_BRAND_OWNER_URL` | `https://houseandlife.vn` | Owner site links |
-| `VITE_HOTLINE` | `0947 92 43 43` | Footer hotline |
+| `VITE_HOTLINE` | `0905 777 594` | Footer hotline |
 | `VITE_VARENA_TEST` | unset | `1` marks all frontend events as test |
 
 ## 2. API endpoints (`/api/v1`)

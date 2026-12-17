@@ -18,7 +18,7 @@ export const AdminCMSView: React.FC<AdminCMSViewProps> = ({
   onOpenNewClubModal,
   onOpenAdminLoginModal,
 }) => {
-  const { activeClub, refreshClubs, clubs, setActiveClub } = useClub();
+  const { activeClub, refreshClubs } = useClub();
   const { isAdminOfClub, getAuthTokenForClub, clearClubAdminSession } = useAuth();
 
   const isClubAdmin = activeClub ? isAdminOfClub(activeClub.id) : false;
@@ -223,11 +223,11 @@ export const AdminCMSView: React.FC<AdminCMSViewProps> = ({
         </div>
       )}
 
-      {/* Main Settings Form & Multi-Club List */}
+      {/* Main Settings Form */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         
         {/* Left Column: Form */}
-        <div className="lg:col-span-8 bg-slate-900 rounded-2xl border border-slate-800 p-5 sm:p-6 shadow-xl space-y-5">
+        <div className="lg:col-span-12 bg-slate-900 rounded-2xl border border-slate-800 p-5 sm:p-6 shadow-xl space-y-5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-800">
             <h3 className="text-base sm:text-lg font-bold text-white flex items-center gap-2">
               <Building2 className="w-5 h-5 text-emerald-400" />
@@ -396,42 +396,6 @@ export const AdminCMSView: React.FC<AdminCMSViewProps> = ({
             )}
             </fieldset>
           </form>
-        </div>
-
-        {/* Right Column: Multi-Club Switcher */}
-        <div className="lg:col-span-4 space-y-4">
-          <div className="bg-slate-900 rounded-2xl border border-slate-800 p-5 shadow-xl space-y-4">
-            <h3 className="text-base font-bold text-white flex items-center gap-2">
-              <Building2 className="w-5 h-5 text-cyan-400" />
-              Các CLB Trong Hệ Thống ({clubs.length})
-            </h3>
-            <p className="text-xs text-slate-400">
-              Mỗi câu lạc bộ sở hữu đường dẫn riêng <code className="text-emerald-400">/ten-clb</code>, danh sách thành viên, giải đấu và sổ quỹ độc lập.
-            </p>
-
-            <div className="space-y-2 pt-1 max-h-80 overflow-y-auto pr-1">
-              {clubs.map(c => (
-                <button
-                  key={c.id}
-                  type="button"
-                  onClick={() => setActiveClub(c, true)}
-                  className={`w-full text-left p-3 rounded-xl border text-xs flex items-center justify-between gap-2 transition cursor-pointer ${
-                    activeClub?.id === c.id
-                      ? 'bg-emerald-950/40 border-emerald-500/60 text-white'
-                      : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
-                  }`}
-                >
-                  <div className="min-w-0">
-                    <div className="font-bold text-slate-100 truncate">{c.name}</div>
-                    <div className="text-[11px] font-mono text-emerald-400 truncate">/{c.slug}</div>
-                  </div>
-                  <span className="font-mono text-amber-400 font-bold shrink-0">
-                    {c.defaultLossFeePerPlayer.toLocaleString('vi-VN')}đ
-                  </span>
-                </button>
-              ))}
-            </div>
-          </div>
         </div>
 
       </div>

@@ -1,6 +1,6 @@
 const publicUrl = (import.meta.env.VITE_PUBLIC_URL || 'https://v-arena.houseandlife.vn').replace(/\/+$/, '');
 const ownerUrl = (import.meta.env.VITE_BRAND_OWNER_URL || 'https://houseandlife.vn').replace(/\/+$/, '');
-const hotline = (import.meta.env.VITE_HOTLINE || '0947 92 43 43').trim();
+const hotline = (import.meta.env.VITE_HOTLINE || '0905 777 594').trim();
 const ownerPage = `${ownerUrl}/house-and-life`;
 
 export const SITE = {

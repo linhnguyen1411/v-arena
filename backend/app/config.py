@@ -56,7 +56,7 @@ PUBLIC_URL = (os.getenv("VARENA_PUBLIC_URL", "https://v-arena.houseandlife.vn") 
 ADMIN_URL = (os.getenv("VARENA_ADMIN_URL") or f"{PUBLIC_URL}/super-admin").rstrip("/")
 BRAND_NAME = os.getenv("VARENA_BRAND_NAME", "V-ARENA").strip() or "V-ARENA"
 BRAND_OWNER = os.getenv("VARENA_BRAND_OWNER", "House & Life").strip() or "House & Life"
-HOTLINE = os.getenv("VARENA_HOTLINE", "0947 92 43 43").strip()
+HOTLINE = os.getenv("VARENA_HOTLINE", "0905 777 594").strip()
 
 # Main CMS connection (server-side only; never shipped to the frontend).
 CMS_CONTRACT_VERSION = "2026-12-satellite-v1"

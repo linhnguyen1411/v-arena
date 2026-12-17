@@ -4,12 +4,14 @@ import { SITE } from '../config/site.ts';
 interface BrandLogoProps {
   size?: 'sm' | 'md' | 'lg';
   showWordmark?: boolean;
+  wordmarkClassName?: string;
   className?: string;
 }
 
 export const BrandLogo: React.FC<BrandLogoProps> = ({
   size = 'md',
   showWordmark = true,
+  wordmarkClassName = '',
   className = '',
 }) => {
   const iconDim = size === 'sm' ? 'w-8 h-8' : size === 'lg' ? 'w-11 h-11' : 'w-9 h-9';
@@ -49,7 +51,7 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
       </svg>
       {showWordmark && (
         <span
-          className={`font-display font-extrabold tracking-wide uppercase leading-none text-white whitespace-nowrap ${textSize}`}
+          className={`font-display font-extrabold tracking-wide uppercase leading-none text-white whitespace-nowrap ${textSize} ${wordmarkClassName}`}
         >
           {hasSplit ? (
             <>
