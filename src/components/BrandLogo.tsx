@@ -1,5 +1,6 @@
 import React from 'react';
 import { SITE } from '../config/site.ts';
+import brandLogo from '../assets/images/brand-logo.png';
 
 interface BrandLogoProps {
   size?: 'sm' | 'md' | 'lg';
@@ -22,33 +23,12 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
 
   return (
     <span className={`inline-flex items-center gap-2.5 select-none ${className}`}>
-      <svg
-        viewBox="0 0 40 40"
-        fill="none"
-        xmlns="http://www.w3.org/2000/svg"
-        className={`${iconDim} shrink-0`}
+      <img
+        src={brandLogo}
+        alt=""
         aria-hidden="true"
-      >
-        <rect
-          x="2"
-          y="2"
-          width="36"
-          height="36"
-          rx="9"
-          fill="#0F172A"
-          stroke="#10B981"
-          strokeWidth="2"
-        />
-        {/* Dynamic court-line V chevron + high-velocity orange apex slash */}
-        <path
-          d="M9 11.5L17.6 29.5H22.2L31 11.5H25.7L19.9 24.3L14.2 11.5H9Z"
-          fill="#10B981"
-        />
-        <path
-          d="M22.5 8.5L32.5 8.5L26.2 21.5L22.5 18.2L26.8 11.8H21.2L22.5 8.5Z"
-          fill="#F97316"
-        />
-      </svg>
+        className={`${iconDim} shrink-0 rounded-lg object-cover`}
+      />
       {showWordmark && (
         <span
           className={`font-display font-extrabold tracking-wide uppercase leading-none text-white whitespace-nowrap ${textSize} ${wordmarkClassName}`}
