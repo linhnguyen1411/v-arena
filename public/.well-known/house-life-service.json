@@ -1,0 +1,32 @@
+{
+  "protocol": "hlcp/1",
+  "service_key": "varena",
+  "display_name": "V-ARENA",
+  "environment": "production",
+  "version": "1.0.0",
+  "public_url": "https://v-arena.houseandlife.vn",
+  "health_url": "https://v-arena.houseandlife.vn/api/health",
+  "summary_url": "https://v-arena.houseandlife.vn/api/cms/summary",
+  "capabilities": [
+    "analytics",
+    "summary",
+    "affiliate_placements",
+    "config"
+  ],
+  "analytics_events": [
+    "page_view",
+    "cta_click",
+    "tool_view",
+    "tool_use",
+    "signup",
+    "club_create",
+    "match_record",
+    "tournament_create"
+  ],
+  "affiliate_placements": [
+    "varena:trang-chinh",
+    "varena:ket-qua-cong-cu"
+  ],
+  "data_state": "partial",
+  "updated_at": "2026-12-18T07:00:00+07:00"
+}

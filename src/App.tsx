@@ -96,7 +96,7 @@ function AppContent() {
     if (loading || isSuperAdminRoute || !activeClub || !isClubUnlocked) return;
     trackEvent('tool_use', {
       screen: `club:${currentTab}`,
-      metadata: { tool: currentTab },
+      metadata: { tool_name: currentTab },
     });
   }, [loading, isSuperAdminRoute, activeClub?.id, isClubUnlocked, currentTab]);
 

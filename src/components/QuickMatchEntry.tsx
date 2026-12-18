@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { trackEvent } from '../services/analytics.ts';
 import confetti from 'canvas-confetti';
 import { useClub } from '../context/ClubContext.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
@@ -407,10 +406,6 @@ export const QuickMatchEntry: React.FC = () => {
       };
 
       await api.createMatch(activeClub.id, payload, getAuthTokenForClub(activeClub.id));
-      trackEvent('game_complete', {
-        screen: 'club:quick-match',
-        metadata: { matchType },
-      });
 
       confetti({
         particleCount: 75,

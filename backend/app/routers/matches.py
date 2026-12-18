@@ -1,7 +1,8 @@
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 from sqlalchemy import delete as sa_delete, func, select
 from sqlalchemy.orm import Session
 
+from .. import hlcp, satellite
 from ..database import get_db
 from ..models import Club, Match, Member, Transaction, utcnow
 from ..schemas import MatchCreate, MatchListOut, MatchOut
@@ -89,6 +90,7 @@ def list_matches(
 def create_match(
     club_id: int,
     payload: MatchCreate,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     _admin: dict = Depends(require_club_admin),
 ):
@@ -165,6 +167,20 @@ def create_match(
 
     db.commit()
     db.refresh(match)
+    if satellite.classify_club(club) == "real":
+        background_tasks.add_task(
+            hlcp.send_event,
+            "match_record",
+            {
+                "club_id": str(club_id),
+                "sport": (club.sport or "Cầu lông").strip() or "Cầu lông",
+                "result_side": "home_win" if match.winner_team == 1 else "away_win",
+                "format": match.match_type,
+            },
+            object_type="match",
+            object_id=str(match.id),
+            occurred_at=match.played_at,
+        )
     return match
 
 

@@ -306,12 +306,12 @@ export const Homepage: React.FC<HomepageProps> = ({ onOpenNewClubModal }) => {
   };
 
   const openCreate = (cta: string) => {
-    trackEvent('cta_click', { screen: 'home', metadata: { cta } });
+    trackEvent('cta_click', { screen: 'home', metadata: { cta_position: cta } });
     onOpenNewClubModal();
   };
 
   const openLogin = (cta: string) => {
-    trackEvent('cta_click', { screen: 'home', metadata: { cta } });
+    trackEvent('cta_click', { screen: 'home', metadata: { cta_position: cta } });
     openLoginModal();
   };
 
@@ -751,7 +751,7 @@ export const Homepage: React.FC<HomepageProps> = ({ onOpenNewClubModal }) => {
                   target="_blank"
                   rel="noopener noreferrer"
                   onClick={() =>
-                    trackEvent('cta_click', { screen: 'home', metadata: { cta: 'pricing_contact' } })
+                    trackEvent('cta_click', { screen: 'home', metadata: { cta_position: 'pricing_contact' } })
                   }
                   className="mt-auto w-full py-2.5 px-4 rounded-lg border border-orange-500/60 text-orange-300 hover:bg-orange-500/10 text-xs sm:text-sm font-black text-center transition"
                 >
@@ -982,7 +982,7 @@ export const Homepage: React.FC<HomepageProps> = ({ onOpenNewClubModal }) => {
                       <button
                         type="button"
                         onClick={() => {
-                          trackEvent('cta_click', { screen: 'home', metadata: { cta: 'club_enter' } });
+                          trackEvent('cta_click', { screen: 'home', metadata: { cta_position: 'club_enter' } });
                           setActiveClub(club, true);
                         }}
                         className="w-full py-2.5 px-4 rounded-lg bg-slate-900 hover:bg-emerald-500 text-slate-100 hover:text-slate-950 border border-slate-700 hover:border-emerald-400 text-xs font-extrabold transition flex items-center justify-center gap-2 cursor-pointer"

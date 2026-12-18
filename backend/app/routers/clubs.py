@@ -2,10 +2,11 @@ import hashlib
 import secrets
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from .. import hlcp, satellite
 from ..database import get_db
 from ..models import Club, ClubJoinToken
 from ..schemas import (
@@ -106,9 +107,28 @@ def create_club_record(db: Session, payload: ClubCreate) -> Club:
 
 
 @router.post("", response_model=ClubAuthOut, status_code=201)
-def create_club(payload: ClubCreate, db: Session = Depends(get_db)):
+def create_club(
+    payload: ClubCreate,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
     club = create_club_record(db, payload)
     token = create_club_admin_token(club.id, club.admin_username or payload.admin_username)
+    if satellite.classify_club(club) == "real":
+        background_tasks.add_task(
+            hlcp.send_event,
+            "signup",
+            {"signup_channel": "web_form", "role": "club_admin"},
+            object_type="user",
+            object_id=f"club:{club.id}",
+        )
+        background_tasks.add_task(
+            hlcp.send_event,
+            "club_create",
+            {"sport": (club.sport or "Cầu lông").strip() or "Cầu lông"},
+            object_type="club",
+            object_id=str(club.id),
+        )
     return ClubAuthOut(club=ClubOut.model_validate(club), admin_token=token)
 
 

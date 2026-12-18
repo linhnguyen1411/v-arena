@@ -65,3 +65,14 @@ CMS_SATELLITE_TOKEN = os.getenv("CMS_SATELLITE_TOKEN", "")
 CMS_CALLBACK_SECRET = os.getenv("CMS_CALLBACK_SECRET", "")
 CMS_TIMEOUT_SECONDS = float(os.getenv("CMS_TIMEOUT_SECONDS", "2.5") or "2.5")
 CMS_CACHE_TTL_SECONDS = int(os.getenv("CMS_CACHE_TTL_SECONDS", "300") or "300")
+
+# HLCP/1 satellite integration (server-side only; never shipped to the frontend).
+HLCP_HMAC_SECRET = (
+    os.getenv("HLCP_VARENA_HMAC_SECRET", "") or os.getenv("HLCP_HMAC_SECRET", "")
+).strip()
+HLCP_SUMMARY_SECRET = (os.getenv("HLCP_SUMMARY_SECRET", "") or HLCP_HMAC_SECRET).strip()
+HLCP_CALLER_SERVICE_KEY = os.getenv("HLCP_CALLER_SERVICE_KEY", "houseandlife").strip() or "houseandlife"
+HLCP_REQUEST_TIMEOUT_SECONDS = min(CMS_TIMEOUT_SECONDS, float(os.getenv("HLCP_TIMEOUT_SECONDS", "1.5") or "1.5"))
+HLCP_MANIFEST_UPDATED_AT = (
+    os.getenv("HLCP_MANIFEST_UPDATED_AT", "2026-12-17T00:00:00+07:00") or "2026-12-17T00:00:00+07:00"
+).strip()

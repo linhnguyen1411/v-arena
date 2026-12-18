@@ -1,10 +1,10 @@
 from datetime import date
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from .. import config
+from .. import config, hlcp, satellite
 from ..database import get_db
 from ..models import Club, Member, Tournament, TournamentGroup, TournamentMatch, TournamentTeam
 from ..schemas import (
@@ -118,10 +118,12 @@ def list_tournaments(
 def create_tournament(
     club_id: int,
     payload: TournamentCreate,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     _admin: dict = Depends(require_club_admin),
 ):
-    if db.get(Club, club_id) is None:
+    club = db.get(Club, club_id)
+    if club is None:
         raise HTTPException(status_code=404, detail="Không tìm thấy câu lạc bộ")
     if not payload.name or not payload.name.strip():
         raise HTTPException(status_code=400, detail="Tên giải đấu là bắt buộc")
@@ -168,6 +170,17 @@ def create_tournament(
 
     db.commit()
     db.refresh(tournament)
+    if satellite.classify_club(club) == "real":
+        background_tasks.add_task(
+            hlcp.send_event,
+            "tournament_create",
+            {
+                "sport": (tournament.sport or "Cầu lông").strip() or "Cầu lông",
+                "format": tournament.format,
+            },
+            object_type="tournament",
+            object_id=str(tournament.id),
+        )
     return _tournament_out(tournament)
 
 

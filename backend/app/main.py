@@ -1,15 +1,17 @@
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func, inspect, select, text
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 
+from . import hlcp, satellite as satellite_service
 from .config import AUTO_SEED, FRONTEND_DIST, SUPER_ADMIN_PASSWORD, SUPER_ADMIN_USERNAME, validate_super_admin_config
-from .database import Base, SessionLocal, engine
+from .database import Base, SessionLocal, engine, get_db
 from .models import Club, SuperAdmin
 from .routers import (
     auth,
@@ -137,8 +139,25 @@ async def validation_exception_handler(_request: Request, exc: RequestValidation
 
 
 @app.get("/api/health", tags=["health"])
-def health():
-    return {"status": "ok", "service": "v-arena-api"}
+def health(db: Session = Depends(get_db)):
+    payload, status_code = satellite_service.build_hlcp_health(db)
+    return JSONResponse(status_code=status_code, content=payload)
+
+
+@app.get("/.well-known/house-life-service.json", tags=["hlcp"])
+def house_life_service_manifest():
+    return hlcp.build_manifest()
+
+
+@app.get("/api/cms/summary", tags=["hlcp"])
+def cms_summary(
+    request: Request,
+    from_date: str | None = Query(default=None, alias="from"),
+    to_date: str | None = Query(default=None, alias="to"),
+    db: Session = Depends(get_db),
+):
+    hlcp.require_summary_auth(request)
+    return satellite_service.build_hlcp_summary(db, from_param=from_date, to_param=to_date)
 
 
 app.include_router(auth.router, prefix="/api")

@@ -11,7 +11,7 @@ from fastapi import HTTPException
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
-from . import cms_client, config
+from . import cms_client, config, hlcp
 from .analytics_adapter import SERVICE_EVENTS, SHARED_EVENTS, analytics_totals
 from .cms_client import CMSError
 from .models import (
@@ -19,6 +19,7 @@ from .models import (
     Match,
     Member,
     ServiceRuntimeConfig,
+    SatelliteEvent,
     Tournament,
     Transaction,
     utcnow,
@@ -37,6 +38,21 @@ PLACEMENTS: dict[str, dict[str, str]] = {
     },
 }
 PLACEMENT_CODES = tuple(PLACEMENTS.keys())
+CANONICAL_PLACEMENT_CODES = {
+    "varena:home": "varena:trang-chinh",
+    "varena:tool-result": "varena:ket-qua-cong-cu",
+}
+CANONICAL_TO_INTERNAL_PLACEMENT = {
+    canonical: internal for internal, canonical in CANONICAL_PLACEMENT_CODES.items()
+}
+
+
+def resolve_placement_code(code: str | None) -> str | None:
+    """Return the internal placement key for either the canonical or legacy alias code."""
+    value = str(code or "").strip()
+    if value in PLACEMENTS:
+        return value
+    return CANONICAL_TO_INTERNAL_PLACEMENT.get(value)
 
 _satellite_lock = threading.Lock()
 _config_cache: dict = {
@@ -224,13 +240,24 @@ def _cms_dependency_health() -> dict:
     if cached is not None and time.time() - cached_at < 15.0:
         return dict(cached)
     started = time.monotonic()
-    path = f"/api/public/satellites/{config.SERVICE_KEY}/config"
+    path = f"/api/v1/config/{config.SERVICE_KEY}"
+    legacy_path = f"/api/public/satellites/{config.SERVICE_KEY}/config"
+    timeout = min(config.CMS_TIMEOUT_SECONDS, 1.5)
     try:
-        cms_client.cms_request_json(
-            "GET",
-            path,
-            timeout=min(config.CMS_TIMEOUT_SECONDS, 1.5),
-        )
+        if config.HLCP_HMAC_SECRET:
+            try:
+                cms_client.cms_request_json(
+                    "GET",
+                    path,
+                    timeout=timeout,
+                    headers=hlcp.signed_headers("GET", path),
+                )
+            except CMSError as exc:
+                if not (exc.kind == "http" and exc.status in (404, 405)):
+                    raise
+                cms_client.cms_request_json("GET", legacy_path, timeout=timeout)
+        else:
+            cms_client.cms_request_json("GET", legacy_path, timeout=timeout)
         status = "connected"
     except CMSError as exc:
         if exc.kind == "http":
@@ -278,6 +305,45 @@ def build_health(db: Session) -> tuple[dict, int]:
     return payload, (200 if db_status == "ok" else 503)
 
 
+def build_hlcp_health(db: Session) -> tuple[dict, int]:
+    try:
+        db.execute(text("SELECT 1"))
+        db_status = "ok"
+    except Exception:
+        db_status = "down"
+
+    cms_dep = _cms_dependency_health()
+    cms_raw = cms_dep.get("status")
+    if cms_raw == "connected":
+        cms_status = "ok"
+    elif cms_raw in ("not_configured", "not_connected"):
+        cms_status = "not_connected"
+    elif not cms_dep.get("configured"):
+        cms_status = "not_connected"
+    else:
+        cms_status = "degraded"
+
+    if db_status != "ok":
+        overall = "down"
+    elif cms_status == "degraded":
+        overall = "degraded"
+    else:
+        overall = "ok"
+
+    payload = {
+        "protocol": hlcp.PROTOCOL,
+        "service_key": config.SERVICE_KEY,
+        "status": overall,
+        "version": hlcp.semver(config.SERVICE_VERSION),
+        "checked_at": hlcp.now_iso(),
+        "dependencies": {
+            "database": db_status,
+            "cms": cms_status,
+        },
+    }
+    return payload, (200 if db_status == "ok" else 503)
+
+
 # ---------------------------------------------------------------------------
 # Runtime config (CMS-controlled, cached with safe fallback)
 # ---------------------------------------------------------------------------
@@ -317,25 +383,37 @@ def _normalize_cms_config(raw: dict) -> dict:
     flags = {"affiliatePlacements": True}
     if isinstance(flags_in, dict):
         for key, value in flags_in.items():
-            if isinstance(key, str) and isinstance(value, bool) and len(key) <= 64:
-                flags[key] = value
+            if not isinstance(key, str) or not isinstance(value, bool) or len(key) > 64:
+                continue
+            mapped = "affiliatePlacements" if key in ("affiliate_placements", "affiliatePlacements") else key
+            flags[mapped] = value
 
     placements_in = raw.get("affiliatePlacements")
     if placements_in is None:
         placements_in = raw.get("affiliate_placements")
+    if placements_in is None:
+        placements_in = raw.get("placements")
     placements: dict[str, dict] = {}
     for code, meta in PLACEMENTS.items():
         enabled = bool(flags.get("affiliatePlacements", True))
+        canonical_code = CANONICAL_PLACEMENT_CODES[code]
         entry = None
         if isinstance(placements_in, dict):
-            entry = placements_in.get(code)
+            entry = placements_in.get(code) or placements_in.get(canonical_code)
         elif isinstance(placements_in, list):
             entry = next(
                 (
                     item
                     for item in placements_in
                     if isinstance(item, dict)
-                    and (item.get("placementCode") == code or item.get("code") == code)
+                    and (
+                        item.get("placementCode") == code
+                        or item.get("code") == code
+                        or item.get("placement_code") == code
+                        or item.get("placementCode") == canonical_code
+                        or item.get("code") == canonical_code
+                        or item.get("placement_code") == canonical_code
+                    )
                 ),
                 None,
             )
@@ -346,6 +424,7 @@ def _normalize_cms_config(raw: dict) -> dict:
                 enabled = bool(entry.get("isEnabled"))
         placements[code] = {
             "placementCode": code,
+            "canonicalCode": canonical_code,
             "enabled": enabled,
             "label": meta["label"],
             "intent": meta["intent"],
@@ -501,6 +580,25 @@ def _fallback_config(db: Session, memory_cfg: dict | None, reason: str) -> dict:
     )
 
 
+def _fetch_cms_config_payload() -> object:
+    if config.HLCP_HMAC_SECRET:
+        path = f"/api/v1/config/{config.SERVICE_KEY}"
+        try:
+            _, payload = cms_client.cms_request_json(
+                "GET",
+                path,
+                headers=hlcp.signed_headers("GET", path),
+            )
+            return payload
+        except CMSError as exc:
+            if not (exc.kind == "http" and exc.status in (404, 405)):
+                raise
+    _, legacy_payload = cms_client.cms_request_json(
+        "GET", f"/api/public/satellites/{config.SERVICE_KEY}/config"
+    )
+    return cms_client.unwrap(legacy_payload)
+
+
 def get_public_config(db: Session, *, force_refresh: bool = False) -> dict:
     if not cms_client.is_configured():
         return _config_response(
@@ -543,10 +641,7 @@ def get_public_config(db: Session, *, force_refresh: bool = False) -> dict:
         return _fallback_config(db, cached_cfg, "cms_recent_failure")
 
     try:
-        _, payload = cms_client.cms_request_json(
-            "GET", f"/api/public/satellites/{config.SERVICE_KEY}/config"
-        )
-        raw = cms_client.unwrap(payload)
+        raw = _fetch_cms_config_payload()
         if not isinstance(raw, dict):
             raise CMSError("invalid_response", "CMS config payload is not an object")
         cfg = _normalize_cms_config(raw)
@@ -739,18 +834,24 @@ def _build_placement_result(
 
         item_cart = _clean(raw.get("cartId") or raw.get("cart_id") or cart_id or code, 128) or code
         provider = _clean(
-            raw.get("provider") or product.get("provider") or raw.get("sourceName"),
+            raw.get("provider")
+            or product.get("provider")
+            or raw.get("sourceName")
+            or raw.get("shop_name")
+            or raw.get("shopName"),
             120,
         )
         price_label = _clean(raw.get("priceLabel") or raw.get("price_label"), 80)
         price_raw = raw.get("price")
+        if price_raw is None:
+            price_raw = raw.get("price_vnd")
         if isinstance(price_raw, (int, float)) and not isinstance(price_raw, bool):
             price_val: int | float | str | None = price_raw
         elif isinstance(price_raw, str) and price_raw.strip():
             price_val = price_raw.strip()[:40]
         else:
             price_val = None
-        currency = _clean(raw.get("currency"), 8)
+        currency = _clean(raw.get("currency"), 8) or ("VND" if raw.get("price_vnd") is not None else None)
         item_updated = _clean(raw.get("updatedAt") or raw.get("updated_at"), 40) or updated_at
         item_disclosure = _clean(raw.get("disclosure"), 300) or disclosure
 
@@ -893,6 +994,23 @@ def _normalize_legacy_links(links: list, code: str, page: str) -> tuple[dict, di
 
 
 def _fetch_cms_placement(code: str, page: str) -> tuple[dict, dict]:
+    canonical_code = CANONICAL_PLACEMENT_CODES.get(code, code)
+    if config.HLCP_HMAC_SECRET:
+        path = f"/api/v1/affiliate/placements/{quote(canonical_code, safe=':')}"
+        query = f"?page={quote(page, safe='')}" if page else ""
+        try:
+            _, payload = cms_client.cms_request_json(
+                "GET",
+                path + query,
+                headers=hlcp.signed_headers("GET", path),
+            )
+            data = cms_client.unwrap(payload)
+            if isinstance(data, dict):
+                return _normalize_cms_placement(data, canonical_code, page)
+            raise CMSError("invalid_response", "Unexpected placement payload")
+        except CMSError as exc:
+            if not (exc.kind == "http" and exc.status in (404, 405)):
+                raise
     params = urlencode({"service_key": config.SERVICE_KEY, "page": page or ""})
     path = f"/api/public/affiliate/placements/{quote(code, safe=':')}?{params}"
     try:
@@ -947,23 +1065,25 @@ def get_placement(
     *,
     force_refresh: bool = False,
 ) -> dict:
-    if code not in PLACEMENTS:
+    requested_code = str(code or "").strip()
+    internal_code = resolve_placement_code(requested_code)
+    if internal_code is None:
         raise HTTPException(status_code=404, detail="Không tìm thấy vị trí hiển thị")
     cfg_response = get_public_config(db)
     connection_state = cfg_response["connection"]["state"]
     if connection_state == "not_connected":
-        return _empty_public(code, "not_connected", "not_connected", cached=False)
-    placement_cfg = cfg_response.get("affiliatePlacements", {}).get(code, {})
+        return _empty_public(requested_code, "not_connected", "not_connected", cached=False)
+    placement_cfg = cfg_response.get("affiliatePlacements", {}).get(internal_code, {})
     if (
         cfg_response.get("serviceStatus") != "active"
         or not placement_cfg.get("enabled")
         or not cfg_response.get("featureFlags", {}).get("affiliatePlacements", True)
     ):
-        return _empty_public(code, "disabled", "disabled", cached=False)
+        return _empty_public(requested_code, "disabled", "disabled", cached=False)
 
     now_epoch = time.time()
     with _satellite_lock:
-        entry = _placement_cache.get(code)
+        entry = _placement_cache.get(internal_code)
     if (
         entry is not None
         and not force_refresh
@@ -972,9 +1092,9 @@ def get_placement(
         return _serve_cached(entry, cached=True)
 
     try:
-        public_result, click_targets = _fetch_cms_placement(code, page)
+        public_result, click_targets = _fetch_cms_placement(internal_code, page)
     except CMSError:
-        return _empty_public(code, "not_connected", "not_connected", cached=False)
+        return _empty_public(requested_code, "not_connected", "not_connected", cached=False)
 
     entry = {
         "result": public_result,
@@ -982,7 +1102,7 @@ def get_placement(
         "fetched_at": time.time(),
     }
     with _satellite_lock:
-        _placement_cache[code] = entry
+        _placement_cache[internal_code] = entry
     return _serve_cached(entry, cached=False)
 
 
@@ -994,13 +1114,14 @@ def lookup_click_target(
     product: str,
     page: str,
 ) -> tuple[dict | None, str | None]:
-    if placement not in PLACEMENTS:
+    internal_code = resolve_placement_code(placement)
+    if internal_code is None:
         return None, "unknown_placement"
     key = f"{cart}::{product}"
 
     def _lookup() -> tuple[dict | None, dict | None]:
         with _satellite_lock:
-            entry = _placement_cache.get(placement)
+            entry = _placement_cache.get(internal_code)
         if not entry:
             return None, None
         target = entry.get("click_targets", {}).get(key)
@@ -1008,7 +1129,7 @@ def lookup_click_target(
 
     target, entry = _lookup()
     if target is None:
-        get_placement(db, placement, page=page, force_refresh=True)
+        get_placement(db, internal_code, page=page, force_refresh=True)
         target, entry = _lookup()
     if target is None:
         if entry is not None and entry.get("result", {}).get("state") == "demo":
@@ -1034,10 +1155,15 @@ def build_cms_click_redirect(
 ) -> str:
     parts = urlsplit(target_url)
     query = dict(parse_qsl(parts.query, keep_blank_values=True))
+    redirect_placement = (
+        CANONICAL_PLACEMENT_CODES.get(placement, placement)
+        if config.HLCP_HMAC_SECRET
+        else placement
+    )
     query.update(
         {
             "service_key": config.SERVICE_KEY,
-            "placement": placement,
+            "placement": redirect_placement,
             "cart": cart,
             "product": product,
         }
@@ -1063,6 +1189,10 @@ def _classify_club(club: Club) -> str:
     if slug.startswith(("qa-", "qa_", "test-", "test_", "smoke-", "smoke_", "e2e-")):
         return "test"
     return "real"
+
+
+def classify_club(club: Club) -> str:
+    return _classify_club(club)
 
 
 def _empty_bucket() -> dict:
@@ -1231,4 +1361,145 @@ def build_summary(
             "Seeded clubs are marked data_class=demo; records from slugs starting with qa-/test-/smoke-/e2e- are counted as test.",
             "Test analytics events are stored and reported separately and are not forwarded to CMS real metrics.",
         ],
+    }
+
+
+HLCP_TIMEZONE_NAME = "Asia/Ho_Chi_Minh"
+HLCP_TIMEZONE = timezone(timedelta(hours=7))
+HLCP_MAX_RANGE_DAYS = 366
+
+
+def _parse_required_summary_date(value: str | None, label: str) -> date:
+    raw = str(value or "").strip()
+    if not raw:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Thiếu tham số {label} (định dạng YYYY-MM-DD)",
+        )
+    try:
+        return datetime.strptime(raw, "%Y-%m-%d").date()
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Định dạng {label} không hợp lệ, cần YYYY-MM-DD",
+        ) from exc
+
+
+def _aware_utc(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def build_hlcp_summary(
+    db: Session,
+    *,
+    from_param: str | None,
+    to_param: str | None,
+) -> dict:
+    from_date = _parse_required_summary_date(from_param, "from")
+    to_date = _parse_required_summary_date(to_param, "to")
+    if from_date > to_date:
+        raise HTTPException(
+            status_code=400,
+            detail="Ngày bắt đầu phải trước hoặc bằng ngày kết thúc",
+        )
+    if (to_date - from_date).days + 1 > HLCP_MAX_RANGE_DAYS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Khoảng thời gian tối đa {HLCP_MAX_RANGE_DAYS} ngày",
+        )
+
+    start_utc = datetime(
+        from_date.year, from_date.month, from_date.day, tzinfo=HLCP_TIMEZONE
+    ).astimezone(timezone.utc)
+    end_utc = (
+        datetime(to_date.year, to_date.month, to_date.day, tzinfo=HLCP_TIMEZONE)
+        + timedelta(days=1)
+    ).astimezone(timezone.utc)
+
+    clubs = db.scalars(select(Club)).all()
+    real_club_ids: set[int] = set()
+    signups = 0
+    has_non_real_club = False
+    for club in clubs:
+        if _classify_club(club) != "real":
+            has_non_real_club = True
+            continue
+        real_club_ids.add(club.id)
+        created = _aware_utc(club.created_at)
+        if created is not None and start_utc <= created < end_utc:
+            signups += 1
+
+    matches_recorded = 0
+    tournaments_created = 0
+    if real_club_ids:
+        matches_recorded = int(
+            db.scalar(
+                select(func.count(Match.id)).where(
+                    Match.club_id.in_(real_club_ids),
+                    Match.played_at >= start_utc,
+                    Match.played_at < end_utc,
+                )
+            )
+            or 0
+        )
+        tournaments_created = int(
+            db.scalar(
+                select(func.count(Tournament.id)).where(
+                    Tournament.club_id.in_(real_club_ids),
+                    Tournament.created_at >= start_utc,
+                    Tournament.created_at < end_utc,
+                )
+            )
+            or 0
+        )
+
+    affiliate_clicks = int(
+        db.scalar(
+            select(func.count(SatelliteEvent.id)).where(
+                SatelliteEvent.event_name == "affiliate_click",
+                SatelliteEvent.is_test.is_(False),
+                SatelliteEvent.received_at >= start_utc,
+                SatelliteEvent.received_at < end_utc,
+            )
+        )
+        or 0
+    )
+
+    has_test_events = bool(
+        db.scalar(
+            select(func.count(SatelliteEvent.id))
+            .where(SatelliteEvent.is_test.is_(True))
+            .limit(1)
+        )
+    )
+    is_prod_env = (config.APP_ENV or "").strip().lower() in ("production", "prod")
+    data_state = (
+        "real"
+        if is_prod_env and not has_non_real_club and not has_test_events
+        else "partial"
+    )
+
+    return {
+        "protocol": hlcp.PROTOCOL,
+        "service_key": config.SERVICE_KEY,
+        "period_from": from_date.isoformat(),
+        "period_to": to_date.isoformat(),
+        "timezone": HLCP_TIMEZONE_NAME,
+        "data_state": data_state,
+        "updated_at": hlcp.now_iso(),
+        "metrics": {
+            "visits": None,
+            "page_views": None,
+            "signups": signups,
+            "active_users": None,
+            "conversions": matches_recorded,
+            "affiliate_clicks": affiliate_clicks,
+            "clubs_created": signups,
+            "matches_recorded": matches_recorded,
+            "tournaments_created": tournaments_created,
+        },
     }

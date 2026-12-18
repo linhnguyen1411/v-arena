@@ -2,7 +2,6 @@ import React, { useEffect, useState } from 'react';
 import { useClub } from '../context/ClubContext.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
 import { api } from '../services/api.ts';
-import { trackEvent } from '../services/analytics.ts';
 import { Building2, X, CheckCircle2 } from 'lucide-react';
 import { ClubCreateFields } from './ClubCreateFields.tsx';
 import {
@@ -83,7 +82,6 @@ export const NewClubModal: React.FC<NewClubModalProps> = ({ isOpen, onClose }) =
       const { club, adminToken } = await api.createClub(payload);
 
       setClubAdminSession(club.id, club.adminUsername || payload.adminUsername, adminToken);
-      trackEvent('signup', { screen: 'new-club-modal', metadata: { flow: 'new_club' } });
       await refreshClubs();
       setActiveClub(club, true);
 

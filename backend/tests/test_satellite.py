@@ -6,6 +6,8 @@ pointing at temporary SQLite databases. Test secrets below are dummy values.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import http.client
 import json
 import os
@@ -20,6 +22,7 @@ import time
 import unittest
 import urllib.parse
 import uuid
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
@@ -94,7 +97,80 @@ class MockState:
         self.placements = {}
         self.legacy = None
         self.events = []
+        self.canonical_events = []
         self.requests = []
+
+
+CANONICAL_CODES = {
+    "varena:home": "varena:trang-chinh",
+    "varena:tool-result": "varena:ket-qua-cong-cu",
+}
+CANONICAL_TO_INTERNAL = {canonical: internal for internal, canonical in CANONICAL_CODES.items()}
+
+
+def canonical_config_payload(cfg):
+    placements = cfg.get("affiliatePlacements", {}) if isinstance(cfg, dict) else {}
+    placement_rows = []
+    for internal, entry in placements.items():
+        if not isinstance(entry, dict):
+            continue
+        placement_rows.append(
+            {
+                "placement_code": CANONICAL_CODES.get(internal, internal),
+                "enabled": bool(entry.get("enabled")),
+            }
+        )
+    return {
+        "protocol": "hlcp/1",
+        "service_key": SERVICE_KEY,
+        "service_status": cfg.get("serviceStatus", "active"),
+        "config_version": 1,
+        "updated_at": cfg.get("updatedAt", "2026-12-16T00:00:00Z"),
+        "feature_flags": {
+            "affiliate_placements": bool(
+                cfg.get("featureFlags", {}).get("affiliatePlacements", True)
+            )
+        },
+        "public_url": cfg.get("publicUrl") or "https://v-arena.houseandlife.vn",
+        "admin_url": cfg.get("adminUrl") or "https://v-arena.houseandlife.vn/super-admin",
+        "brand": {"name": "V-ARENA", "owner": "House & Life"},
+        "placements": placement_rows,
+    }
+
+
+def canonical_placement_payload(payload, code):
+    items = []
+    for raw in payload.get("items", []) if isinstance(payload, dict) else []:
+        if not isinstance(raw, dict):
+            continue
+        item = {
+            "product_id": raw.get("productId") or raw.get("product_id"),
+            "name": raw.get("name"),
+            "click_url": raw.get("clickUrl") or raw.get("click_url"),
+            "in_stock": raw.get("inStock", raw.get("in_stock", True)),
+        }
+        shop_name = raw.get("shop_name") or raw.get("provider")
+        if shop_name:
+            item["shop_name"] = shop_name
+        price = raw.get("price_vnd")
+        if price is None:
+            price = raw.get("price")
+        if price is not None:
+            item["price_vnd"] = price
+        expires = raw.get("expires_at") or raw.get("expiresAt")
+        if expires:
+            item["expires_at"] = expires
+        items.append(item)
+    return {
+        "protocol": "hlcp/1",
+        "placement_code": code,
+        "service_key": SERVICE_KEY,
+        "cart_id": payload.get("cartId") or payload.get("cart_id") or "cart-varena-1",
+        "data_state": "real" if items else "empty",
+        "items": items,
+        "disclosure": payload.get("disclosure") or "Affiliate disclosure",
+        "updated_at": payload.get("updatedAt") or "2026-12-15T10:00:00Z",
+    }
 
 
 class MockHandler(BaseHTTPRequestHandler):
@@ -134,6 +210,23 @@ class MockHandler(BaseHTTPRequestHandler):
             with state.lock:
                 cfg = state.config
             return self._send(200, {"status": "success", "data": cfg})
+        if path == f"/api/v1/config/{SERVICE_KEY}":
+            with state.lock:
+                cfg = state.config
+            return self._send(200, canonical_config_payload(cfg))
+        if path.startswith("/api/v1/affiliate/placements/"):
+            code = urllib.parse.unquote(path[len("/api/v1/affiliate/placements/") :])
+            internal = CANONICAL_TO_INTERNAL.get(code, code)
+            with state.lock:
+                payload = state.placements.get(
+                    internal, state.placements.get(code, "404")
+                )
+            if payload == "404":
+                return self._send(
+                    404,
+                    {"error": {"code": "not_found", "message": "placement not found"}},
+                )
+            return self._send(200, canonical_placement_payload(payload, code))
         if path.startswith("/api/public/affiliate/placements/"):
             code = urllib.parse.unquote(path[len("/api/public/affiliate/placements/") :])
             with state.lock:
@@ -168,6 +261,15 @@ class MockHandler(BaseHTTPRequestHandler):
             with state.lock:
                 state.events.append(body)
             return self._send(200, {"status": "success", "data": {"received": True}})
+        if urlsplit(self.path).path == "/api/v1/analytics/events":
+            with state.lock:
+                state.canonical_events.append(
+                    {
+                        "body": body,
+                        "headers": {k.lower(): v for k, v in self.headers.items()},
+                    }
+                )
+            return self._send(202, {"status": "accepted"})
         return self._send(404, {"status": "error", "message": "not found"})
 
 
@@ -948,6 +1050,593 @@ class OfflineCmsTests(unittest.TestCase):
         self.assertEqual(status, 202)
         self.assertEqual(body["delivery"]["state"], "failed")
         self.assertTrue(str(body["delivery"]["note"]).startswith("cms_"))
+
+
+class CanonicalHlcpTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.hmac_secret = "test-varena-hmac-secret"
+        cls.summary_secret = "test-varena-summary-secret"
+        cls.state = MockState()
+        cls.cms_server = ThreadingHTTPServer(("127.0.0.1", 0), MockHandler)
+        cls.cms_server.state = cls.state
+        cls.cms_base = f"http://127.0.0.1:{cls.cms_server.server_address[1]}"
+        cls.cms_thread = threading.Thread(
+            target=cls.cms_server.serve_forever, daemon=True
+        )
+        cls.cms_thread.start()
+
+        common = {
+            "CMS_BASE_URL": cls.cms_base,
+            "CMS_SATELLITE_TOKEN": TOKEN,
+            "CMS_CALLBACK_SECRET": CALLBACK_SECRET,
+            "HLCP_VARENA_HMAC_SECRET": cls.hmac_secret,
+            "HLCP_SUMMARY_SECRET": cls.summary_secret,
+            "HLCP_MANIFEST_UPDATED_AT": "2026-12-17T00:00:00+07:00",
+            "VARENA_ENV": "production",
+            "VARENA_PUBLIC_URL": "https://v-arena.houseandlife.vn",
+        }
+        cls.server = AppServer(common).start()
+        dead_port = free_port()
+        cls.offline = AppServer(
+            {
+                **common,
+                "CMS_BASE_URL": f"http://127.0.0.1:{dead_port}",
+            }
+        ).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.stop()
+        cls.offline.stop()
+        cls.cms_server.shutdown()
+        cls.cms_server.server_close()
+
+    def setUp(self):
+        with self.state.lock:
+            self.state.online = True
+            self.state.config = make_config()
+            self.state.legacy = None
+            self.state.events.clear()
+            self.state.canonical_events.clear()
+            self.state.requests.clear()
+            self.state.placements = {
+                "varena:home": self.placement([self.item()]),
+                "varena:tool-result": self.placement([self.item()]),
+            }
+
+    def item(self, product_id="p-canonical-1", name="Mock Product A", **overrides):
+        base = {
+            "productId": product_id,
+            "cartId": "cart-varena-1",
+            "name": name,
+            "provider": "Mock Partner",
+            "status": "active",
+            "inStock": True,
+            "expiresAt": "2099-01-01T00:00:00Z",
+            "price": 1250000,
+            "currency": "VND",
+            "updatedAt": "2026-12-15T09:00:00Z",
+            "clickUrl": f"{self.cms_base}/a/click?slug={product_id}",
+        }
+        base.update(overrides)
+        return base
+
+    def placement(self, items, data_state="real", cart_id="cart-varena-1"):
+        return {
+            "placementCode": "varena:home",
+            "dataState": data_state,
+            "cartId": cart_id,
+            "source": "Mock CMS Feed",
+            "updatedAt": "2026-12-15T10:00:00Z",
+            "disclosure": "Affiliate disclosure",
+            "items": items,
+        }
+
+    def signed_summary_headers(
+        self,
+        *,
+        secret=None,
+        service_key="houseandlife",
+        timestamp=None,
+        nonce=None,
+        signature=None,
+    ):
+        ts = timestamp or hlcp_now_iso()
+        nonce_value = nonce or uuid.uuid4().hex
+        secret_value = self.summary_secret if secret is None else secret
+        digest = hashlib.sha256(b"").hexdigest()
+        message = f"{ts}.GET./api/cms/summary.{digest}"
+        expected = "v1=" + hmac.new(
+            secret_value.encode("utf-8"), message.encode("utf-8"), hashlib.sha256
+        ).hexdigest()
+        return {
+            "X-HLCP-Service-Key": service_key,
+            "X-HLCP-Timestamp": ts,
+            "X-HLCP-Nonce": nonce_value,
+            "X-HLCP-Signature": signature or expected,
+        }
+
+    def wait_for_canonical_events(self, count, timeout=4.0):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            with self.state.lock:
+                if len(self.state.canonical_events) >= count:
+                    return list(self.state.canonical_events)
+            time.sleep(0.05)
+        with self.state.lock:
+            return list(self.state.canonical_events)
+
+    def create_club(self, server, slug, username):
+        payload = {
+            "name": f"CLB {slug}",
+            "slug": slug,
+            "adminUsername": username,
+            "adminPassword": "AdminPass!2026",
+            "viewPassword": "ViewPass!2026",
+            "phone": "0900000000",
+            "location": "Test",
+            "sport": "Cầu lông",
+        }
+        status, body, _ = http_request(
+            "POST", server.base + "/api/clubs", body=payload
+        )
+        self.assertEqual(status, 201, body)
+        return body
+
+    def admin_headers(self, server, username):
+        status, body, _ = http_request(
+            "POST",
+            server.base + "/api/clubs/login",
+            body={"username": username, "password": "AdminPass!2026"},
+        )
+        self.assertEqual(status, 200, body)
+        return {"X-Club-Token": body["adminToken"]}
+
+    def test_01_manifest_hlcp(self):
+        status, body, _ = http_request(
+            "GET", self.server.base + "/.well-known/house-life-service.json"
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(body["protocol"], "hlcp/1")
+        self.assertEqual(body["service_key"], SERVICE_KEY)
+        self.assertEqual(body["environment"], "production")
+        self.assertEqual(body["version"], "1.0.0")
+        self.assertEqual(body["public_url"], "https://v-arena.houseandlife.vn")
+        self.assertEqual(
+            body["health_url"], "https://v-arena.houseandlife.vn/api/health"
+        )
+        self.assertEqual(
+            body["summary_url"], "https://v-arena.houseandlife.vn/api/cms/summary"
+        )
+        self.assertEqual(body["data_state"], "partial")
+        self.assertEqual(body["updated_at"], "2026-12-17T00:00:00+07:00")
+        self.assertLessEqual(
+            set(body["capabilities"]),
+            {"analytics", "summary", "affiliate_placements", "content", "config"},
+        )
+        for capability in ("analytics", "summary", "affiliate_placements", "config"):
+            self.assertIn(capability, body["capabilities"])
+        self.assertEqual(
+            set(body["analytics_events"]),
+            {
+                "page_view",
+                "cta_click",
+                "tool_view",
+                "tool_use",
+                "signup",
+                "club_create",
+                "match_record",
+                "tournament_create",
+            },
+        )
+        self.assertEqual(
+            set(body["affiliate_placements"]),
+            {"varena:trang-chinh", "varena:ket-qua-cong-cu"},
+        )
+        raw = json.dumps(body)
+        self.assertNotIn(self.hmac_secret, raw)
+        self.assertNotIn(TOKEN, raw)
+        self.assertNotIn(CALLBACK_SECRET, raw)
+        self.assertEqual(
+            set(body),
+            {
+                "protocol",
+                "service_key",
+                "display_name",
+                "environment",
+                "version",
+                "public_url",
+                "health_url",
+                "summary_url",
+                "capabilities",
+                "analytics_events",
+                "affiliate_placements",
+                "data_state",
+                "updated_at",
+            },
+        )
+
+    def test_02_health_hlcp_online_and_offline(self):
+        status, body, _ = http_request("GET", self.server.base + "/api/health")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["protocol"], "hlcp/1")
+        self.assertEqual(body["service_key"], SERVICE_KEY)
+        self.assertEqual(body["status"], "ok")
+        self.assertEqual(body["version"], "1.0.0")
+        self.assertTrue(body["checked_at"])
+        self.assertEqual(body["dependencies"], {"database": "ok", "cms": "ok"})
+        self.assertEqual(
+            set(body),
+            {
+                "protocol",
+                "service_key",
+                "status",
+                "version",
+                "checked_at",
+                "dependencies",
+            },
+        )
+        self.assertEqual(
+            set(body["dependencies"].values()),
+            {"ok"},
+        )
+        raw = json.dumps(body)
+        self.assertNotIn(self.hmac_secret, raw)
+        self.assertNotIn(TOKEN, raw)
+
+        status, body, _ = http_request("GET", self.offline.base + "/api/health")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["protocol"], "hlcp/1")
+        self.assertEqual(body["status"], "degraded")
+        self.assertEqual(body["dependencies"]["database"], "ok")
+        self.assertEqual(body["dependencies"]["cms"], "degraded")
+
+        status, body, _ = http_request(
+            "GET", self.offline.base + "/.well-known/house-life-service.json"
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(body["protocol"], "hlcp/1")
+
+    def test_03_canonical_config_and_placement(self):
+        with self.state.lock:
+            self.state.requests.clear()
+        status, body, _ = http_request(
+            "GET", self.server.base + "/api/v1/config"
+        )
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["connection"]["state"], "connected")
+        self.assertEqual(body["serviceStatus"], "active")
+        self.assertTrue(body["featureFlags"]["affiliatePlacements"])
+        self.assertTrue(body["affiliatePlacements"]["varena:home"]["enabled"])
+        self.assertEqual(
+            body["affiliatePlacements"]["varena:home"]["canonicalCode"],
+            "varena:trang-chinh",
+        )
+        with self.state.lock:
+            config_requests = [
+                r
+                for r in self.state.requests
+                if r["path"] == f"/api/v1/config/{SERVICE_KEY}"
+            ]
+        self.assertTrue(config_requests)
+        headers = config_requests[-1]["headers"]
+        self.assertEqual(headers.get("x-hlcp-service-key"), SERVICE_KEY)
+        self.assertTrue(headers.get("x-hlcp-signature", "").startswith("v1="))
+        self.assertTrue(headers.get("x-hlcp-timestamp"))
+        self.assertTrue(headers.get("x-hlcp-nonce"))
+
+        with self.state.lock:
+            self.state.requests.clear()
+        status, body, _ = http_request(
+            "GET",
+            self.server.base + "/api/v1/affiliate/placements/varena:trang-chinh?page=/",
+        )
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["state"], "connected")
+        self.assertEqual(body["dataState"], "real")
+        self.assertEqual(body["placementCode"], "varena:trang-chinh")
+        self.assertEqual(len(body["items"]), 1)
+        item = body["items"][0]
+        self.assertEqual(item["productId"], "p-canonical-1")
+        self.assertEqual(item["provider"], "Mock Partner")
+        self.assertEqual(item["price"], 1250000)
+        self.assertEqual(item["currency"], "VND")
+        query = urllib.parse.parse_qs(urlsplit(item["href"]).query)
+        self.assertEqual(query["placement"], ["varena:trang-chinh"])
+        with self.state.lock:
+            placement_requests = [
+                r
+                for r in self.state.requests
+                if urlsplit(r["path"]).path
+                == "/api/v1/affiliate/placements/varena:trang-chinh"
+            ]
+            legacy_requests = [
+                r
+                for r in self.state.requests
+                if r["path"].startswith("/api/public/affiliate")
+            ]
+        self.assertTrue(placement_requests)
+        self.assertFalse(legacy_requests)
+        headers = placement_requests[-1]["headers"]
+        self.assertEqual(headers.get("x-hlcp-service-key"), SERVICE_KEY)
+        self.assertTrue(headers.get("x-hlcp-signature", "").startswith("v1="))
+
+        status, body_raw, headers = http_request(
+            "GET", self.server.base + item["href"]
+        )
+        self.assertEqual(status, 302, body_raw)
+        location = urlsplit(headers.get("location", ""))
+        self.assertEqual(location.netloc, urlsplit(self.cms_base).netloc)
+        redirect_query = urllib.parse.parse_qs(location.query)
+        self.assertEqual(redirect_query["placement"], ["varena:trang-chinh"])
+        self.assertEqual(redirect_query["service_key"], [SERVICE_KEY])
+
+        status, alias_body, _ = http_request(
+            "GET", self.server.base + "/api/v1/affiliate/placements/varena:home"
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(alias_body["state"], "connected")
+        self.assertEqual(alias_body["placementCode"], "varena:trang-chinh")
+
+        with self.state.lock:
+            self.state.config = make_config(
+                placement_flags={"varena:home": False}
+            )
+        status, disabled_body, _ = http_request(
+            "GET",
+            self.server.base + "/api/v1/affiliate/placements/varena:trang-chinh",
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(disabled_body["state"], "disabled")
+        self.assertEqual(disabled_body["items"], [])
+
+    def test_04_canonical_offline_and_disabled_safe(self):
+        status, config_body, _ = http_request(
+            "GET", self.offline.base + "/api/v1/config"
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(config_body["connection"]["state"], "not_connected")
+        status, placement_body, _ = http_request(
+            "GET",
+            self.offline.base
+            + "/api/v1/affiliate/placements/varena:trang-chinh",
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(placement_body["state"], "not_connected")
+        self.assertEqual(placement_body["items"], [])
+        status, summary_body, _ = http_request(
+            "GET",
+            self.offline.base
+            + "/api/cms/summary?from=2026-12-01&to=2026-12-17",
+            headers=self.signed_summary_headers(),
+        )
+        self.assertEqual(status, 200, summary_body)
+        self.assertEqual(summary_body["protocol"], "hlcp/1")
+
+        with self.state.lock:
+            self.state.config = make_config(placements_enabled=False)
+        status, body, _ = http_request(
+            "GET",
+            self.server.base + "/api/v1/affiliate/placements/varena:trang-chinh",
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(body["state"], "disabled")
+        self.assertEqual(body["items"], [])
+
+    def test_05_summary_auth_and_validation(self):
+        path = "/api/cms/summary?from=2026-12-01&to=2026-12-17"
+        status, body, _ = http_request("GET", self.server.base + "/api/cms/summary")
+        self.assertEqual(status, 401)
+        self.assertIn("error", body)
+        status, body, _ = http_request(
+            "GET", self.server.base + path, headers=self.signed_summary_headers(secret="wrong")
+        )
+        self.assertEqual(status, 401)
+        status, body, _ = http_request(
+            "GET",
+            self.server.base + path,
+            headers=self.signed_summary_headers(service_key="bds"),
+        )
+        self.assertEqual(status, 401)
+        stale = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat().replace(
+            "+00:00", "Z"
+        )
+        status, body, _ = http_request(
+            "GET",
+            self.server.base + path,
+            headers=self.signed_summary_headers(timestamp=stale),
+        )
+        self.assertEqual(status, 401)
+
+        nonce = uuid.uuid4().hex
+        headers = self.signed_summary_headers(nonce=nonce)
+        status, body, _ = http_request(
+            "GET", self.server.base + path, headers=headers
+        )
+        self.assertEqual(status, 200, body)
+        status, replay, _ = http_request(
+            "GET", self.server.base + path, headers=headers
+        )
+        self.assertEqual(status, 401)
+        self.assertIn("error", replay)
+
+        for invalid_path in (
+            "/api/cms/summary",
+            "/api/cms/summary?from=2026-12-01",
+            "/api/cms/summary?from=bad&to=2026-12-17",
+            "/api/cms/summary?from=2026-12-17&to=2026-12-01",
+            "/api/cms/summary?from=2025-01-01&to=2026-12-17",
+        ):
+            status, body, _ = http_request(
+                "GET",
+                self.server.base + invalid_path,
+                headers=self.signed_summary_headers(),
+            )
+            self.assertEqual(status, 400, (invalid_path, body))
+            self.assertIn("error", body)
+
+        status, body, _ = http_request(
+            "GET", self.server.base + path, headers=self.signed_summary_headers()
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(body["protocol"], "hlcp/1")
+        self.assertEqual(body["service_key"], SERVICE_KEY)
+        self.assertEqual(body["period_from"], "2026-12-01")
+        self.assertEqual(body["period_to"], "2026-12-17")
+        self.assertEqual(body["timezone"], "Asia/Ho_Chi_Minh")
+        self.assertEqual(body["data_state"], "real")
+        self.assertTrue(body["updated_at"])
+        metrics = body["metrics"]
+        for key in (
+            "visits",
+            "page_views",
+            "signups",
+            "active_users",
+            "conversions",
+            "affiliate_clicks",
+        ):
+            self.assertIn(key, metrics)
+        self.assertIsNone(metrics["visits"])
+        self.assertIsNone(metrics["page_views"])
+        self.assertIsNone(metrics["active_users"])
+        self.assertEqual(
+            set(body),
+            {
+                "protocol",
+                "service_key",
+                "period_from",
+                "period_to",
+                "timezone",
+                "data_state",
+                "updated_at",
+                "metrics",
+            },
+        )
+
+    def test_06_server_events_and_summary_counts(self):
+        real_club = self.create_club(self.server, "clb-real-hlcp", "admin_real_hlcp")
+        club_id = real_club["club"]["id"]
+        headers = self.admin_headers(self.server, "admin_real_hlcp")
+        events = self.wait_for_canonical_events(2)
+        self.assertEqual(len(events), 2)
+        names = [e["body"]["event_name"] for e in events]
+        self.assertEqual(names, ["signup", "club_create"])
+
+        self.create_club(self.server, "qa-smoke-hlcp", "admin_qa_hlcp")
+        time.sleep(0.3)
+        with self.state.lock:
+            after_qa = list(self.state.canonical_events)
+        self.assertEqual(len(after_qa), 2)
+
+        status, match_body, _ = http_request(
+            "POST",
+            self.server.base + f"/api/clubs/{club_id}/matches",
+            body={
+                "matchType": "doubles",
+                "team1Name": "Đội 1",
+                "team2Name": "Đội 2",
+                "detailScore": "21-15",
+                "winnerTeam": 1,
+                "lossFeePerPlayer": 20000,
+            },
+            headers=headers,
+        )
+        self.assertEqual(status, 201, match_body)
+        status, tournament_body, _ = http_request(
+            "POST",
+            self.server.base + f"/api/clubs/{club_id}/tournaments",
+            body={
+                "name": "Giải HLCP",
+                "format": "group_stage_knockout",
+                "matchType": "doubles",
+                "startDate": "2026-01-01",
+                "endDate": "2026-01-02",
+                "groupCount": 1,
+            },
+            headers=headers,
+        )
+        self.assertEqual(status, 201, tournament_body)
+
+        events = self.wait_for_canonical_events(4)
+        self.assertEqual(len(events), 4)
+        by_name = {e["body"]["event_name"]: e for e in events[2:]}
+        self.assertEqual(set(by_name), {"match_record", "tournament_create"})
+        self._assert_event_envelope(events[0], "signup", "user")
+        self._assert_event_envelope(events[1], "club_create", "club")
+        self._assert_event_envelope(by_name["match_record"], "match_record", "match")
+        self._assert_event_envelope(
+            by_name["tournament_create"], "tournament_create", "tournament"
+        )
+        self.assertEqual(events[0]["body"]["metadata"]["signup_channel"], "web_form")
+        self.assertEqual(events[1]["body"]["metadata"]["sport"], "Cầu lông")
+        self.assertEqual(by_name["match_record"]["body"]["metadata"]["club_id"], str(club_id))
+        self.assertEqual(
+            by_name["match_record"]["body"]["metadata"]["result_side"], "home_win"
+        )
+        self.assertEqual(
+            by_name["match_record"]["body"]["metadata"]["format"], "doubles"
+        )
+        self.assertEqual(
+            by_name["tournament_create"]["body"]["metadata"]["format"],
+            "group_stage_knockout",
+        )
+        event_ids = [e["body"]["event_id"] for e in events]
+        self.assertEqual(len(set(event_ids)), len(event_ids))
+        for entry in events:
+            self.assertEqual(entry["body"]["protocol"], "hlcp/1")
+            self.assertNotIn(self.hmac_secret, json.dumps(entry))
+
+        today = datetime.now(timezone.utc).date().isoformat()
+        status, summary, _ = http_request(
+            "GET",
+            self.server.base
+            + f"/api/cms/summary?from={today}&to={today}",
+            headers=self.signed_summary_headers(),
+        )
+        self.assertEqual(status, 200, summary)
+        metrics = summary["metrics"]
+        self.assertEqual(metrics["signups"], 1)
+        self.assertEqual(metrics["clubs_created"], 1)
+        self.assertEqual(metrics["conversions"], 1)
+        self.assertEqual(metrics["matches_recorded"], 1)
+        self.assertEqual(metrics["tournaments_created"], 1)
+        self.assertIsInstance(metrics["affiliate_clicks"], int)
+        self.assertEqual(summary["data_state"], "partial")
+
+    def _assert_event_envelope(self, entry, event_name, object_type):
+        body = entry["body"]
+        headers = entry["headers"]
+        self.assertEqual(body["protocol"], "hlcp/1")
+        self.assertEqual(body["service_key"], SERVICE_KEY)
+        self.assertEqual(body["environment"], "production")
+        self.assertEqual(body["event_name"], event_name)
+        self.assertEqual(body["event_source"], "server")
+        self.assertEqual(body["object"]["type"], object_type)
+        self.assertIsInstance(body["event_id"], str)
+        parsed_id = uuid.UUID(body["event_id"])
+        self.assertEqual(parsed_id.version, 4)
+        self.assertTrue(body["occurred_at"].endswith(("Z", "+00:00")))
+        self.assertEqual(headers.get("x-hlcp-service-key"), SERVICE_KEY)
+        timestamp = headers.get("x-hlcp-timestamp")
+        nonce = headers.get("x-hlcp-nonce")
+        signature = headers.get("x-hlcp-signature")
+        self.assertTrue(timestamp)
+        self.assertTrue(nonce)
+        self.assertTrue(signature and signature.startswith("v1="))
+        raw_body = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        digest = hashlib.sha256(raw_body).hexdigest()
+        message = f"{timestamp}.POST./api/v1/analytics/events.{digest}"
+        expected = "v1=" + hmac.new(
+            self.hmac_secret.encode("utf-8"),
+            message.encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
+        self.assertEqual(signature, expected)
+
+
+def hlcp_now_iso():
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
 if __name__ == "__main__":
