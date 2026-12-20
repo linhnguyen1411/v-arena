@@ -19,6 +19,7 @@ from ..schemas import (
     TournamentScoreUpdate,
     TournamentTeamCreate,
     TournamentTeamOut,
+    TournamentUpdate,
 )
 from ..security import require_club_access, require_club_admin, vietnam_today
 from ..services import recompute_member_stats, recompute_tournament_team_stats
@@ -36,6 +37,8 @@ router = APIRouter(tags=["tournaments"])
 
 _MANUAL_LEVELS = set(LEVEL_SCORE.keys())
 _MANUAL_GENDERS = {"", "male", "female", "other", "mixed"}
+_TOURNAMENT_FORMATS = {"group_stage_knockout", "round_robin", "knockout"}
+_TOURNAMENT_MATCH_TYPES = {"doubles", "singles"}
 
 
 def _get_tournament(db: Session, tournament_id: int) -> Tournament:
@@ -181,6 +184,82 @@ def create_tournament(
             object_type="tournament",
             object_id=str(tournament.id),
         )
+    return _tournament_out(tournament)
+
+
+@router.put("/tournaments/{tournament_id}", response_model=TournamentOut)
+def update_tournament(
+    tournament_id: int,
+    payload: TournamentUpdate,
+    db: Session = Depends(get_db),
+    _admin: dict = Depends(require_tournament_admin),
+):
+    tournament = _get_tournament(db, tournament_id)
+    data = payload.model_dump(exclude_unset=True)
+
+    if "name" in data:
+        name = (data["name"] or "").strip()
+        if not name:
+            raise HTTPException(status_code=400, detail="Tên giải đấu là bắt buộc")
+        if len(name) > 255:
+            raise HTTPException(status_code=400, detail="Tên giải đấu tối đa 255 ký tự")
+        tournament.name = name
+
+    if "sport" in data:
+        tournament.sport = (data["sport"] or "").strip() or "Cầu lông"
+
+    if "format" in data:
+        fmt = (data["format"] or "").strip()
+        if fmt not in _TOURNAMENT_FORMATS:
+            raise HTTPException(status_code=400, detail="Thể thức thi đấu không hợp lệ")
+        tournament.format = fmt
+
+    if "match_type" in data:
+        match_type = (data["match_type"] or "").strip()
+        if match_type not in _TOURNAMENT_MATCH_TYPES:
+            raise HTTPException(status_code=400, detail="Hình thức thi đấu không hợp lệ")
+        tournament.match_type = match_type
+
+    for field in ("description", "prize_pool", "rules_note"):
+        if field in data:
+            setattr(tournament, field, (data[field] or "").strip())
+
+    if "start_date" in data:
+        start_raw = (data["start_date"] or "").strip()
+        if start_raw:
+            start = _parse_iso_date(start_raw)
+            if start is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Ngày bắt đầu không hợp lệ (định dạng YYYY-MM-DD)",
+                )
+            tournament.start_date = start.isoformat()
+        else:
+            tournament.start_date = ""
+
+    if "end_date" in data:
+        end_raw = (data["end_date"] or "").strip()
+        if end_raw:
+            end = _parse_iso_date(end_raw)
+            if end is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Ngày kết thúc không hợp lệ (định dạng YYYY-MM-DD)",
+                )
+            tournament.end_date = end.isoformat()
+        else:
+            tournament.end_date = ""
+
+    start = _parse_iso_date(tournament.start_date)
+    end = _parse_iso_date(tournament.end_date)
+    if start and end and end < start:
+        raise HTTPException(
+            status_code=400,
+            detail="Ngày kết thúc phải sau hoặc bằng ngày bắt đầu",
+        )
+
+    db.commit()
+    db.refresh(tournament)
     return _tournament_out(tournament)
 
 

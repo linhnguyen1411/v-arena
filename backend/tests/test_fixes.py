@@ -326,6 +326,80 @@ class TournamentRulesTests(FixBase):
         finally:
             custom.stop()
 
+    def test_admin_can_edit_tournament_and_validation(self):
+        tournament = self.create_tournament(self.club_id, self.headers, groupCount=1)
+        tid = tournament["id"]
+        updates = {
+            "name": "Giải đã chỉnh sửa",
+            "description": "Mô tả mới",
+            "sport": "Pickleball",
+            "format": "round_robin",
+            "matchType": "singles",
+            "prizePool": "Cúp mới",
+            "rulesNote": "Quy định mới",
+            "startDate": "2026-03-01",
+            "endDate": "2026-03-03",
+        }
+        status, body, _ = self.api(
+            "PUT", f"/api/tournaments/{tid}", body=updates, headers=self.headers
+        )
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["name"], "Giải đã chỉnh sửa")
+        self.assertEqual(body["sport"], "Pickleball")
+        self.assertEqual(body["format"], "round_robin")
+        self.assertEqual(body["matchType"], "singles")
+        self.assertEqual(body["prizePool"], "Cúp mới")
+        self.assertEqual(body["rulesNote"], "Quy định mới")
+        self.assertEqual(body["startDate"], "2026-03-01")
+        self.assertEqual(body["endDate"], "2026-03-03")
+
+        status, detail, _ = self.api("GET", f"/api/tournaments/{tid}", headers=self.headers)
+        self.assertEqual(status, 200, detail)
+        self.assertEqual(detail["tournament"]["name"], "Giải đã chỉnh sửa")
+
+        # Unauthenticated and non-admin requests are rejected.
+        status, _, _ = self.api("PUT", f"/api/tournaments/{tid}", body=updates)
+        self.assertEqual(status, 403)
+        status, body, _ = self.api(
+            "POST", f"/api/clubs/{self.club_id}/verify-view", body={"password": "ViewPass!2026"}
+        )
+        self.assertEqual(status, 200, body)
+        status, _, _ = self.api(
+            "PUT",
+            f"/api/tournaments/{tid}",
+            body=updates,
+            headers={"X-View-Token": body["viewToken"]},
+        )
+        self.assertEqual(status, 403)
+
+        other = self.create_club(suffix="tourn" + uuid.uuid4().hex[:4])
+        other_headers, _ = self.admin_headers(other)
+        status, _, _ = self.api(
+            "PUT", f"/api/tournaments/{tid}", body=updates, headers=other_headers
+        )
+        self.assertEqual(status, 403)
+
+        # Validation errors.
+        status, body, _ = self.api(
+            "PUT", f"/api/tournaments/{tid}", body={"name": "  "}, headers=self.headers
+        )
+        self.assertEqual(status, 400, body)
+        status, body, _ = self.api(
+            "PUT",
+            f"/api/tournaments/{tid}",
+            body={"startDate": "2026-03-05", "endDate": "2026-03-01"},
+            headers=self.headers,
+        )
+        self.assertEqual(status, 400, body)
+        status, body, _ = self.api(
+            "PUT", f"/api/tournaments/{tid}", body={"format": "invalid"}, headers=self.headers
+        )
+        self.assertEqual(status, 400, body)
+        status, body, _ = self.api(
+            "PUT", f"/api/tournaments/{tid}", body={"startDate": "01/03/2026"}, headers=self.headers
+        )
+        self.assertEqual(status, 400, body)
+
     def test_pending_team_rules_and_scheduling(self):
         tournament = self.create_tournament(self.club_id, self.headers, groupCount=1)
         tid = tournament["id"]

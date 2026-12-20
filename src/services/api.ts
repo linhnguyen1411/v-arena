@@ -365,6 +365,19 @@ export const api = {
     return res.json();
   },
 
+  updateTournament: async (tournamentId: number, tourneyData: any, token?: string): Promise<Tournament> => {
+    const res = await fetch(`${API_BASE}/tournaments/${tournamentId}`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        ...authHeaders(token),
+      },
+      body: JSON.stringify(tourneyData),
+    });
+    if (!res.ok) await parseError(res, 'Chỉ Admin mới có quyền chỉnh sửa giải đấu');
+    return res.json();
+  },
+
   startTournament: async (tournamentId: number, token?: string): Promise<Tournament> => {
     const res = await fetch(`${API_BASE}/tournaments/${tournamentId}/start`, {
       method: 'POST',

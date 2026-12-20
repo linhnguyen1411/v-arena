@@ -350,6 +350,18 @@ class TournamentCreate(InputModel):
     group_count: int = 2
 
 
+class TournamentUpdate(InputModel):
+    name: str | None = None
+    description: str | None = None
+    sport: str | None = None
+    format: str | None = None
+    match_type: str | None = None
+    prize_pool: str | None = None
+    start_date: str | None = None
+    end_date: str | None = None
+    rules_note: str | None = None
+
+
 class TournamentTeamCreate(InputModel):
     name: str
     group_id: int | None = None
