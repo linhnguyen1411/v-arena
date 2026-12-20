@@ -1,6 +1,6 @@
 from datetime import date
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -14,9 +14,9 @@ from ..schemas import (
     TournamentGroupOut,
     TournamentMatchCreate,
     TournamentMatchOut,
+    TournamentMatchUpdate,
     TournamentOut,
     TournamentPodiumUpdate,
-    TournamentScoreUpdate,
     TournamentTeamCreate,
     TournamentTeamOut,
     TournamentUpdate,
@@ -39,6 +39,7 @@ _MANUAL_LEVELS = set(LEVEL_SCORE.keys())
 _MANUAL_GENDERS = {"", "male", "female", "other", "mixed"}
 _TOURNAMENT_FORMATS = {"group_stage_knockout", "round_robin", "knockout"}
 _TOURNAMENT_MATCH_TYPES = {"doubles", "singles"}
+_MATCH_STAGES = {"group", "quarter_final", "semi_final", "final", "third_place"}
 
 
 def _get_tournament(db: Session, tournament_id: int) -> Tournament:
@@ -453,24 +454,18 @@ def add_tournament_team(
     return team
 
 
-@router.post(
-    "/tournaments/{tournament_id}/matches",
-    response_model=TournamentMatchOut,
-    status_code=201,
-)
-def add_tournament_match(
-    tournament_id: int,
-    payload: TournamentMatchCreate,
-    db: Session = Depends(get_db),
-    _admin: dict = Depends(require_tournament_admin),
-):
-    _get_tournament(db, tournament_id)
-    if payload.group_id is not None:
-        group = db.get(TournamentGroup, payload.group_id)
-        if group is None or group.tournament_id != tournament_id:
-            raise HTTPException(status_code=400, detail="Bảng đấu không hợp lệ")
+def _validate_match_group(db: Session, tournament_id: int, group_id: int | None) -> None:
+    if group_id is None:
+        return
+    group = db.get(TournamentGroup, group_id)
+    if group is None or group.tournament_id != tournament_id:
+        raise HTTPException(status_code=400, detail="Bảng đấu không hợp lệ")
 
-    for team_id in (payload.team1_id, payload.team2_id):
+
+def _validate_match_teams(
+    db: Session, tournament_id: int, team1_id: int | None, team2_id: int | None
+) -> None:
+    for team_id in (team1_id, team2_id):
         if team_id is None:
             continue
         team = db.get(TournamentTeam, team_id)
@@ -484,12 +479,24 @@ def add_tournament_match(
                     "Vui lòng bổ sung đủ người trước."
                 ),
             )
-    if (
-        payload.team1_id is not None
-        and payload.team2_id is not None
-        and payload.team1_id == payload.team2_id
-    ):
+    if team1_id is not None and team2_id is not None and team1_id == team2_id:
         raise HTTPException(status_code=400, detail="Hai đội trong một trận phải khác nhau")
+
+
+@router.post(
+    "/tournaments/{tournament_id}/matches",
+    response_model=TournamentMatchOut,
+    status_code=201,
+)
+def add_tournament_match(
+    tournament_id: int,
+    payload: TournamentMatchCreate,
+    db: Session = Depends(get_db),
+    _admin: dict = Depends(require_tournament_admin),
+):
+    _get_tournament(db, tournament_id)
+    _validate_match_group(db, tournament_id, payload.group_id)
+    _validate_match_teams(db, tournament_id, payload.team1_id, payload.team2_id)
 
     match = TournamentMatch(
         tournament_id=tournament_id,
@@ -733,13 +740,14 @@ def save_tournament_import(
 
 
 @router.put("/tournaments/{tournament_id}/matches/{match_id}", response_model=TournamentMatchOut)
-def update_tournament_match_score(
+def update_tournament_match(
     tournament_id: int,
     match_id: int,
-    payload: TournamentScoreUpdate,
+    payload: TournamentMatchUpdate,
     db: Session = Depends(get_db),
     _admin: dict = Depends(require_tournament_admin),
 ):
+    tournament = _get_tournament(db, tournament_id)
     match = db.scalar(
         select(TournamentMatch).where(
             TournamentMatch.id == match_id,
@@ -749,11 +757,128 @@ def update_tournament_match_score(
     if match is None:
         raise HTTPException(status_code=404, detail="Không tìm thấy trận đấu")
 
-    match.score = payload.score
-    match.winner_team_id = payload.winner_team_id
-    match.status = "completed"
+    data = payload.model_dump(exclude_unset=True)
+    original_team1_id = match.team1_id
+    original_team2_id = match.team2_id
+    schedule_fields = {
+        "group_id",
+        "stage",
+        "round_name",
+        "team1_id",
+        "team2_id",
+        "scheduled_at",
+        "order_index",
+    }
 
+    if any(field in data for field in schedule_fields):
+        if "stage" in data:
+            stage = (data["stage"] or "").strip()
+            if stage not in _MATCH_STAGES:
+                raise HTTPException(status_code=400, detail="Vòng đấu không hợp lệ")
+            match.stage = stage
+
+        if "round_name" in data:
+            round_name = (data["round_name"] or "").strip()
+            if round_name:
+                match.round_name = round_name
+
+        if "group_id" in data:
+            group_id = data["group_id"]
+            if group_id is not None:
+                _validate_match_group(db, tournament_id, group_id)
+                match.group_id = group_id if match.stage == "group" else None
+            else:
+                match.group_id = None
+        elif "stage" in data and match.stage != "group":
+            match.group_id = None
+
+        if "team1_id" in data:
+            match.team1_id = data["team1_id"]
+        if "team2_id" in data:
+            match.team2_id = data["team2_id"]
+        _validate_match_teams(db, tournament_id, match.team1_id, match.team2_id)
+
+        if "scheduled_at" in data:
+            match.scheduled_at = (data["scheduled_at"] or "").strip()
+        if "order_index" in data:
+            match.order_index = int(data["order_index"] or 0)
+
+        teams_changed = (
+            match.team1_id != original_team1_id or match.team2_id != original_team2_id
+        )
+        if teams_changed and match.status == "completed":
+            match.score = "Chưa đấu"
+            match.winner_team_id = None
+            match.status = "pending"
+
+    if "score" in data:
+        score = (data["score"] or "").strip()
+        if not score:
+            raise HTTPException(status_code=400, detail="Tỉ số trận đấu là bắt buộc")
+        winner_id = data.get("winner_team_id", match.winner_team_id)
+        if winner_id is not None and winner_id not in (match.team1_id, match.team2_id):
+            raise HTTPException(
+                status_code=400, detail="Đội thắng phải là một trong hai đội của trận"
+            )
+        match.score = score
+        match.winner_team_id = winner_id
+        match.status = "completed"
+
+    db.flush()
+    recompute_tournament_team_stats(db, tournament_id)
+    recompute_member_stats(db, tournament.club_id)
+    db.commit()
+    db.refresh(match)
+    return match
+
+
+@router.delete("/tournaments/{tournament_id}/matches/{match_id}", status_code=204)
+def delete_tournament_match(
+    tournament_id: int,
+    match_id: int,
+    db: Session = Depends(get_db),
+    _admin: dict = Depends(require_tournament_admin),
+):
     tournament = _get_tournament(db, tournament_id)
+    match = db.scalar(
+        select(TournamentMatch).where(
+            TournamentMatch.id == match_id,
+            TournamentMatch.tournament_id == tournament_id,
+        )
+    )
+    if match is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy trận đấu")
+    db.delete(match)
+    db.flush()
+    recompute_tournament_team_stats(db, tournament_id)
+    recompute_member_stats(db, tournament.club_id)
+    db.commit()
+    return Response(status_code=204)
+
+
+@router.delete(
+    "/tournaments/{tournament_id}/matches/{match_id}/result",
+    response_model=TournamentMatchOut,
+)
+def reset_tournament_match_result(
+    tournament_id: int,
+    match_id: int,
+    db: Session = Depends(get_db),
+    _admin: dict = Depends(require_tournament_admin),
+):
+    tournament = _get_tournament(db, tournament_id)
+    match = db.scalar(
+        select(TournamentMatch).where(
+            TournamentMatch.id == match_id,
+            TournamentMatch.tournament_id == tournament_id,
+        )
+    )
+    if match is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy trận đấu")
+    match.score = "Chưa đấu"
+    match.winner_team_id = None
+    match.status = "pending"
+    db.flush()
     recompute_tournament_team_stats(db, tournament_id)
     recompute_member_stats(db, tournament.club_id)
     db.commit()

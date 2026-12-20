@@ -466,15 +466,36 @@ export const api = {
   },
 
   updateTournamentMatchScore: async (tournamentId: number, matchId: number, scoreData: any, token?: string): Promise<TournamentMatch> => {
+    return api.updateTournamentMatch(tournamentId, matchId, scoreData, token);
+  },
+
+  updateTournamentMatch: async (tournamentId: number, matchId: number, matchData: any, token?: string): Promise<TournamentMatch> => {
     const res = await fetch(`${API_BASE}/tournaments/${tournamentId}/matches/${matchId}`, {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
         ...authHeaders(token),
       },
-      body: JSON.stringify(scoreData),
+      body: JSON.stringify(matchData),
     });
-    if (!res.ok) await parseError(res, 'Không thể cập nhật tỉ số');
+    if (!res.ok) await parseError(res, 'Chỉ Admin mới có quyền chỉnh sửa trận đấu');
+    return res.json();
+  },
+
+  deleteTournamentMatch: async (tournamentId: number, matchId: number, token?: string): Promise<void> => {
+    const res = await fetch(`${API_BASE}/tournaments/${tournamentId}/matches/${matchId}`, {
+      method: 'DELETE',
+      headers: authHeaders(token),
+    });
+    if (!res.ok) await parseError(res, 'Không thể xóa trận đấu');
+  },
+
+  resetTournamentMatchResult: async (tournamentId: number, matchId: number, token?: string): Promise<TournamentMatch> => {
+    const res = await fetch(`${API_BASE}/tournaments/${tournamentId}/matches/${matchId}/result`, {
+      method: 'DELETE',
+      headers: authHeaders(token),
+    });
+    if (!res.ok) await parseError(res, 'Không thể xóa kết quả trận đấu');
     return res.json();
   },
 

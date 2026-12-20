@@ -384,8 +384,15 @@ class TournamentMatchCreate(InputModel):
     order_index: int = 0
 
 
-class TournamentScoreUpdate(InputModel):
-    score: str
+class TournamentMatchUpdate(InputModel):
+    group_id: int | None = None
+    stage: str | None = None
+    round_name: str | None = None
+    team1_id: int | None = None
+    team2_id: int | None = None
+    scheduled_at: str | None = None
+    order_index: int | None = None
+    score: str | None = None
     winner_team_id: int | None = None
     points_diff: int | None = None
 

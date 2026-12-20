@@ -201,7 +201,7 @@ const BracketMatchCard: React.FC<{
         </div>
       </div>
 
-      {isClubAdmin && match && !isCompleted && (
+      {isClubAdmin && match && (
         <div className="px-3 py-1.5 bg-slate-950/60 border-t border-slate-800/80 flex justify-end">
           <button
             type="button"
@@ -209,7 +209,7 @@ const BracketMatchCard: React.FC<{
             className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-400 hover:text-emerald-300 transition cursor-pointer"
           >
             <Edit3 className="w-3 h-3" />
-            <span>Nhập Tỉ Số</span>
+            <span>{isCompleted ? 'Sửa Tỉ Số' : 'Nhập Tỉ Số'}</span>
           </button>
         </div>
       )}
