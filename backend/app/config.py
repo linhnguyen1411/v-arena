@@ -58,6 +58,9 @@ BRAND_NAME = os.getenv("VARENA_BRAND_NAME", "V-ARENA").strip() or "V-ARENA"
 BRAND_OWNER = os.getenv("VARENA_BRAND_OWNER", "House & Life").strip() or "House & Life"
 HOTLINE = os.getenv("VARENA_HOTLINE", "0905 777 594").strip()
 
+# Google Identity Services client ID for referee accounts (public value; empty = disabled).
+GOOGLE_CLIENT_ID = (os.getenv("GOOGLE_CLIENT_ID", "") or "").strip()
+
 # Main CMS connection (server-side only; never shipped to the frontend).
 CMS_CONTRACT_VERSION = "2026-12-satellite-v1"
 CMS_BASE_URL = (os.getenv("CMS_BASE_URL", "") or "").strip().rstrip("/")

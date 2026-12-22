@@ -276,8 +276,9 @@ def recompute_tournament_team_stats(db: Session, tournament_id: int) -> None:
 
         diff = score_point_difference(match.score)
         if diff is not None:
-            winner.point_difference += abs(diff)
-            loser.point_difference -= abs(diff)
+            # diff = điểm đội 1 - điểm đội 2 (cộng qua các ván)
+            team1.point_difference += diff
+            team2.point_difference -= diff
 
     ordered = sorted(
         teams,

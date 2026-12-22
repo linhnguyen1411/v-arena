@@ -22,7 +22,7 @@ const ClubContext = createContext<ClubContextType>({
   refreshClubs: async () => {},
 });
 
-const RESERVED_PATHS = new Set(['super-admin']);
+const RESERVED_PATHS = new Set(['super-admin', 'live', 'referee']);
 
 function getSlugFromPath(): string {
   const path = window.location.pathname.replace(/^\/+|\/+$/g, '');
@@ -98,7 +98,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [refreshClubs]);
 
   useEffect(() => {
-    const handlePopState = () => {
+    const syncClubFromPath = () => {
       const urlSlug = getSlugFromPath();
       if (!urlSlug) {
         setNotFoundSlug(null);
@@ -116,8 +116,12 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
       }
     };
-    window.addEventListener('popstate', handlePopState);
-    return () => window.removeEventListener('popstate', handlePopState);
+    window.addEventListener('popstate', syncClubFromPath);
+    window.addEventListener('varena:pathchange', syncClubFromPath);
+    return () => {
+      window.removeEventListener('popstate', syncClubFromPath);
+      window.removeEventListener('varena:pathchange', syncClubFromPath);
+    };
   }, [clubs]);
 
   return (

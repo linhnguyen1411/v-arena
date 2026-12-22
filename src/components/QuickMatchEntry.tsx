@@ -2,11 +2,12 @@ import React, { useState, useEffect, useRef } from 'react';
 import confetti from 'canvas-confetti';
 import { useClub } from '../context/ClubContext.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
-import { Member, Match } from '../types/index.ts';
-import { api } from '../services/api.ts';
+import { Member, Match, LiveSnapshot } from '../types/index.ts';
+import { api, getAuthHeaders } from '../services/api.ts';
+import { useLiveStream } from '../hooks/useLiveStream.ts';
 import { 
   Zap, Trophy, CheckCircle2, Trash2, Flame, 
-  Search, X, User, RefreshCw, Lock, AlertCircle
+  Search, X, User, RefreshCw, Lock, AlertCircle, Radio, ExternalLink
 } from 'lucide-react';
 
 interface PlayerSlotProps {
@@ -270,12 +271,90 @@ export const QuickMatchEntry: React.FC = () => {
   // Mức phạt thua
   const [lossFee, setLossFee] = useState<number>(20000);
 
+  // Nhập tỉ số trực tiếp
+  const [liveMatches, setLiveMatches] = useState<Record<number, LiveSnapshot>>({});
+  const [startingLive, setStartingLive] = useState(false);
+  const [liveStartError, setLiveStartError] = useState<string | null>(null);
+  const finalizedRefreshRef = useRef<Set<number>>(new Set());
+
   useEffect(() => {
     if (activeClub) {
       setLossFee(activeClub.defaultLossFeePerPlayer || 20000);
       loadClubData(activeClub.id, 1);
+      finalizedRefreshRef.current = new Set();
     }
   }, [activeClub?.id, accessToken]);
+
+  const refreshAfterLiveEnd = (liveId: number) => {
+    if (!activeClub) return;
+    if (finalizedRefreshRef.current.has(liveId)) return;
+    finalizedRefreshRef.current.add(liveId);
+    void loadClubData(activeClub.id, 1);
+  };
+
+  const upsertLiveSummary = (item: LiveSnapshot) => {
+    if (!item || typeof item.id !== 'number' || item.kind !== 'club') return;
+    if (item.status !== 'live') {
+      setLiveMatches(current => {
+        if (!(item.id in current)) return current;
+        const next = { ...current };
+        delete next[item.id];
+        return next;
+      });
+      refreshAfterLiveEnd(item.id);
+      return;
+    }
+    setLiveMatches(current => {
+      const existing = current[item.id];
+      if (existing && item.seq < existing.seq) return current;
+      return { ...current, [item.id]: item };
+    });
+  };
+
+  const liveStream = useLiveStream({
+    url: activeClub ? `/api/clubs/${activeClub.id}/live/stream` : null,
+    headers: getAuthHeaders(accessToken),
+    enabled: Boolean(activeClub && accessToken),
+    stopOnEvents: ['expired', 'access_revoked'],
+    onEvent: (event, data) => {
+      if (event === 'snapshot') {
+        const list: LiveSnapshot[] = Array.isArray(data?.liveMatches) ? data.liveMatches : [];
+        const next: Record<number, LiveSnapshot> = {};
+        for (const item of list) {
+          if (item && item.kind === 'club' && item.status === 'live') next[item.id] = item;
+        }
+        setLiveMatches(current => {
+          for (const id of Object.keys(current)) {
+            if (!(Number(id) in next)) refreshAfterLiveEnd(Number(id));
+          }
+          return next;
+        });
+        return;
+      }
+      if (event === 'live_update' && data && typeof data === 'object') {
+        upsertLiveSummary(data as LiveSnapshot);
+      }
+    },
+  });
+
+  const handleLiveAdminChanged = (snap: LiveSnapshot) => {
+    if (!snap || snap.kind !== 'club') return;
+    if (snap.status === 'live') {
+      setLiveMatches(current => {
+        const existing = current[snap.id];
+        if (existing && snap.seq < existing.seq) return current;
+        return { ...current, [snap.id]: snap };
+      });
+    } else {
+      setLiveMatches(current => {
+        if (!(snap.id in current)) return current;
+        const next = { ...current };
+        delete next[snap.id];
+        return next;
+      });
+      refreshAfterLiveEnd(snap.id);
+    }
+  };
 
   const loadClubData = async (clubId: number, page: number = 1) => {
     try {
@@ -441,6 +520,55 @@ export const QuickMatchEntry: React.FC = () => {
       setErrorMsg(err.message || 'Chỉ Admin mới có quyền xóa trận đấu.');
     }
   };
+
+  const handleStartLive = async () => {
+    if (!activeClub || !isClubAdmin || startingLive) return;
+    const adminToken = getAuthTokenForClub(activeClub.id);
+    if (!adminToken) {
+      setLiveStartError('Cần đăng nhập Admin CLB để bắt đầu nhập tỉ số trực tiếp.');
+      return;
+    }
+    const team1HasPlayer = Boolean(
+      t1m1 || t1Custom1.trim() || (matchType === 'doubles' && (t1m2 || t1Custom2.trim()))
+    );
+    const team2HasPlayer = Boolean(
+      t2m1 || t2Custom1.trim() || (matchType === 'doubles' && (t2m2 || t2Custom2.trim()))
+    );
+    if (!team1HasPlayer || !team2HasPlayer) {
+      setLiveStartError('Vui lòng chọn hoặc nhập tên VĐV cho cả hai đội trước khi bắt đầu trực tiếp.');
+      return;
+    }
+    setStartingLive(true);
+    setLiveStartError(null);
+    setErrorMsg(null);
+    try {
+      const res = await api.createLive(
+        activeClub.id,
+        {
+          kind: 'club',
+          matchType,
+          team1Player1Id: t1m1?.id || null,
+          team1Player2Id: matchType === 'doubles' ? t1m2?.id || null : null,
+          team1Name: team1FinalName,
+          team2Player1Id: t2m1?.id || null,
+          team2Player2Id: matchType === 'doubles' ? t2m2?.id || null : null,
+          team2Name: team2FinalName,
+          lossFeePerPlayer: lossFee,
+        },
+        { token: adminToken }
+      );
+      handleLiveAdminChanged(res.live);
+      const targetPath = `/referee/admin/${activeClub.id}/${res.live.id}`;
+      window.history.pushState({}, '', targetPath);
+      window.dispatchEvent(new Event('varena:pathchange'));
+    } catch (err: any) {
+      setLiveStartError(err?.message || 'Không thể bắt đầu nhập tỉ số trực tiếp.');
+    } finally {
+      setStartingLive(false);
+    }
+  };
+
+  const liveMatchList = Object.values(liveMatches).sort((a, b) => b.id - a.id);
 
   return (
     <div className="space-y-5">
@@ -714,20 +842,43 @@ export const QuickMatchEntry: React.FC = () => {
 
           {/* Submit Button */}
           {isClubAdmin ? (
-            <button
-              type="submit"
-              disabled={submitting}
-              className="w-full py-4 rounded-2xl bg-gradient-to-r from-emerald-500 via-teal-500 to-emerald-400 text-slate-950 font-black text-sm sm:text-base shadow-xl shadow-emerald-500/25 active:scale-[0.98] transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
-            >
-              {submitting ? (
-                <span>Đang lưu trận đấu...</span>
-              ) : (
-                <>
-                  <Zap className="w-5 h-5 fill-slate-950 shrink-0" />
-                  <span>LƯU TRẬN ĐẤU (+{totalFundCalculated.toLocaleString('vi-VN')}đ QUỸ)</span>
-                </>
+            <div className="space-y-2">
+              <button
+                type="submit"
+                disabled={submitting}
+                className="w-full py-4 rounded-2xl bg-gradient-to-r from-emerald-500 via-teal-500 to-emerald-400 text-slate-950 font-black text-sm sm:text-base shadow-xl shadow-emerald-500/25 active:scale-[0.98] transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+              >
+                {submitting ? (
+                  <span>Đang lưu trận đấu...</span>
+                ) : (
+                  <>
+                    <Zap className="w-5 h-5 fill-slate-950 shrink-0" />
+                    <span>LƯU TRẬN ĐẤU (+{totalFundCalculated.toLocaleString('vi-VN')}đ QUỸ)</span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleStartLive()}
+                disabled={startingLive}
+                className="w-full py-3 rounded-2xl border-2 border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-rose-200 font-black text-xs sm:text-sm transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                data-testid="quick-start-live"
+              >
+                <Radio className="w-4 h-4 shrink-0" />
+                <span>
+                  {startingLive ? 'Đang bắt đầu...' : 'Bắt đầu trận'}
+                </span>
+              </button>
+              {liveStartError && (
+                <div
+                  className="flex items-center gap-1.5 text-xs font-semibold text-rose-400"
+                  data-testid="quick-live-start-error"
+                >
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{liveStartError}</span>
+                </div>
               )}
-            </button>
+            </div>
           ) : (
             <div className="flex items-center justify-center gap-2 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs font-semibold text-amber-300">
               <Lock className="w-4 h-4 shrink-0" />
@@ -736,6 +887,100 @@ export const QuickMatchEntry: React.FC = () => {
           )}
         </form>
       </div>
+
+      {/* TRẬN ĐANG THI ĐẤU TRỰC TIẾP */}
+      {liveMatchList.length > 0 && (
+        <div className="space-y-3" data-testid="quick-live-section">
+          <div className="flex items-center justify-between gap-2 px-1">
+            <h3 className="text-sm font-extrabold text-white flex items-center gap-1.5">
+              <Radio className="w-4 h-4 text-rose-400 animate-pulse shrink-0" />
+              <span>Trận Đang Đấu Trực Tiếp ({liveMatchList.length})</span>
+            </h3>
+            {liveStream.status !== 'live' && (
+              <span className="text-[10px] font-bold text-amber-300">
+                Đang nối lại kênh trực tiếp…
+              </span>
+            )}
+          </div>
+          <div className="space-y-2.5">
+            {liveMatchList.map(item => {
+              const current =
+                item.state?.periods?.[item.state.currentPeriod] || [
+                  item.score.team1,
+                  item.score.team2,
+                ];
+              return (
+                <div
+                  key={item.id}
+                  className="p-3.5 rounded-2xl bg-rose-500/5 border border-rose-500/30 space-y-2.5"
+                  data-testid={`quick-live-card-${item.id}`}
+                >
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/40 bg-rose-500/15 px-2 py-0.5 text-[10px] font-black uppercase text-rose-300">
+                      <span className="w-1.5 h-1.5 rounded-full bg-rose-400 animate-pulse" />
+                      Đang thi đấu
+                    </span>
+                    <span className="text-slate-400 truncate">
+                      {item.matchType === 'doubles' ? 'Đôi 2-2' : 'Đơn 1-1'} · {item.rules.label}
+                    </span>
+                  </div>
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-3 px-2.5 py-2 rounded-xl bg-slate-950/60">
+                      <span className="text-xs sm:text-sm font-bold text-slate-100 break-words line-clamp-2">
+                        {item.team1Name}
+                      </span>
+                      <span
+                        className="font-display text-2xl font-black text-white tabular-nums shrink-0"
+                        data-testid={`quick-live-score-1-${item.id}`}
+                      >
+                        {current[0]}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-3 px-2.5 py-2 rounded-xl bg-slate-950/60">
+                      <span className="text-xs sm:text-sm font-bold text-slate-100 break-words line-clamp-2">
+                        {item.team2Name}
+                      </span>
+                      <span
+                        className="font-display text-2xl font-black text-white tabular-nums shrink-0"
+                        data-testid={`quick-live-score-2-${item.id}`}
+                      >
+                        {current[1]}
+                      </span>
+                    </div>
+                  </div>
+                  {item.state.periods.length > 1 && (
+                    <p className="text-[11px] text-slate-400 font-mono">
+                      {item.state.periods.map(([a, b], idx) => `Ván ${idx + 1}: ${a}-${b}`).join(' · ')}
+                    </p>
+                  )}
+                  <div className="flex flex-wrap items-center justify-end gap-2 pt-0.5">
+                    {isClubAdmin && activeClub ? (
+                      <a
+                        href={`/referee/admin/${activeClub.id}/${item.id}`}
+                        className="inline-flex items-center gap-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 px-2.5 py-1.5 text-[11px] font-black text-slate-950 transition"
+                        data-testid={`quick-live-manage-${item.id}`}
+                      >
+                        <Radio className="w-3.5 h-3.5" />
+                        Nhập điểm &amp; Chốt tỉ số
+                      </a>
+                    ) : (
+                      <a
+                        href={`/live/${item.id}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 px-2.5 py-1.5 text-[11px] font-bold text-slate-200 transition"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        Xem trận đấu
+                      </a>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* DANH SÁCH TRẬN ĐẤU VỪA DIỄN RA - MOBILE FIRST CLEAN CARDS */}
       <div className="space-y-3">

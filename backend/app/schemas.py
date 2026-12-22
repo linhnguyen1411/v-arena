@@ -129,6 +129,19 @@ class TransactionOut(ORMModel):
     created_at: datetime
 
 
+class TournamentCourtOut(ORMModel):
+    id: int
+    tournament_id: int
+    name: str
+    order_index: int
+    created_at: datetime
+
+
+class TournamentCourtInput(InputModel):
+    id: int | None = None
+    name: str
+
+
 class TournamentOut(ORMModel):
     id: int
     club_id: int
@@ -145,6 +158,8 @@ class TournamentOut(ORMModel):
     start_date: str | None = None
     end_date: str | None = None
     rules_note: str | None = None
+    live_rules: dict | None = None
+    courts: list[TournamentCourtOut] = Field(default_factory=list)
     created_at: datetime
 
 
@@ -191,7 +206,15 @@ class TournamentMatchOut(ORMModel):
     status: str
     order_index: int
     scheduled_at: str | None = None
+    court_id: int | None = None
+    court_name: str | None = None
     created_at: datetime
+    assigned_referee_id: int | None = None
+    assigned_referee_name: str | None = None
+
+
+class MatchRefereeAssign(InputModel):
+    referee_id: int | None = None
 
 
 class ClubAuthOut(BaseModel):
@@ -348,6 +371,8 @@ class TournamentCreate(InputModel):
     end_date: str | None = None
     rules_note: str | None = None
     group_count: int = 2
+    live_rules: dict | None = None
+    courts: list[TournamentCourtInput | str] | None = None
 
 
 class TournamentUpdate(InputModel):
@@ -360,6 +385,9 @@ class TournamentUpdate(InputModel):
     start_date: str | None = None
     end_date: str | None = None
     rules_note: str | None = None
+    group_count: int | None = None
+    live_rules: dict | None = None
+    courts: list[TournamentCourtInput | str] | None = None
 
 
 class TournamentTeamCreate(InputModel):
@@ -381,6 +409,7 @@ class TournamentMatchCreate(InputModel):
     team1_id: int | None = None
     team2_id: int | None = None
     scheduled_at: str | None = ""
+    court_id: int | None = None
     order_index: int = 0
 
 
@@ -391,6 +420,7 @@ class TournamentMatchUpdate(InputModel):
     team1_id: int | None = None
     team2_id: int | None = None
     scheduled_at: str | None = None
+    court_id: int | None = None
     order_index: int | None = None
     score: str | None = None
     winner_team_id: int | None = None
@@ -554,3 +584,67 @@ class ImportGroupIn(InputModel):
 
 class ImportSaveRequest(InputModel):
     groups: list[ImportGroupIn] = Field(default_factory=list)
+
+
+class LiveSessionCreate(InputModel):
+    kind: str = "club"
+    tournament_match_id: int | None = None
+    match_type: str | None = None
+    team1_player1_id: int | None = None
+    team1_player2_id: int | None = None
+    team1_name: str | None = None
+    team2_player1_id: int | None = None
+    team2_player2_id: int | None = None
+    team2_name: str | None = None
+    loss_fee_per_player: int | None = None
+    court_name: str | None = None
+    note: str | None = None
+    title: str | None = None
+    rules: dict | None = None
+    public_view: bool = True
+    referee_name: str | None = None
+
+
+class LiveRefereeCreate(InputModel):
+    name: str = "Trọng tài"
+
+
+class LiveEventCreate(InputModel):
+    event_id: str
+    action: str
+    side: int | None = None
+    client_timestamp: str | None = None
+
+
+class LivePeriodRequest(InputModel):
+    event_id: str | None = None
+    client_timestamp: str | None = None
+
+
+class LiveFinalizeRequest(InputModel):
+    confirm: bool = False
+    event_id: str | None = None
+    client_timestamp: str | None = None
+
+
+class LiveUpdateRequest(InputModel):
+    rules: dict | None = None
+    public_view: bool | None = None
+
+
+class RefereeRegister(InputModel):
+    phone: str
+    password: str
+    full_name: str
+    invite_token: str | None = None
+
+
+class RefereeLogin(InputModel):
+    phone: str
+    password: str
+    invite_token: str | None = None
+
+
+class RefereeGoogleAuth(InputModel):
+    credential: str
+    invite_token: str | None = None

@@ -93,6 +93,10 @@ export const LeaderboardView: React.FC = () => {
             <p className="text-xs text-slate-400 mt-0.5">
               Tách biệt 2 danh hiệu: Quán quân phong độ & Nhà tài trợ quỹ hội nhiệt huyết nhất!
             </p>
+            <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">
+              Phạm vi tính: các trận đã có kết quả tại tab Ghi Trận và các đội giải đấu có gắn thành viên CLB.
+              VĐV khách ngoài CLB hoặc đội chỉ nhập tên khách không được tính vào thống kê cá nhân.
+            </p>
           </div>
 
           <button
@@ -245,6 +249,15 @@ export const LeaderboardView: React.FC = () => {
               <span className="text-[11px] text-slate-400">{winRateMembers.length} cầu thủ</span>
             </div>
 
+            {winRateMembers.length === 0 ? (
+              <div className="p-6 text-center space-y-1.5">
+                <p className="text-sm font-bold text-slate-300">Chưa có cầu thủ nào được tính trận thắng/thua</p>
+                <p className="text-xs text-slate-500 leading-relaxed">
+                  {members.length} thành viên CLB hiện có 0 trận được tính. Bảng chỉ tổng hợp kết quả từ tab Ghi Trận
+                  và các đội giải đấu có gắn thành viên CLB; đội chỉ nhập VĐV khách ngoài CLB sẽ không xuất hiện ở đây.
+                </p>
+              </div>
+            ) : (
             <div className="divide-y divide-slate-800/80">
               {winRateMembers.map((m, idx) => {
                 const wr = getWinRate(m);
@@ -280,6 +293,7 @@ export const LeaderboardView: React.FC = () => {
                 );
               })}
             </div>
+            )}
           </div>
         </div>
       )}
@@ -357,6 +371,15 @@ export const LeaderboardView: React.FC = () => {
               <span className="text-[11px] text-slate-400">{fundLossesMembers.length} thành viên</span>
             </div>
 
+            {fundLossesMembers.length === 0 ? (
+              <div className="p-6 text-center space-y-1.5">
+                <p className="text-sm font-bold text-slate-300">Chưa có thành viên nào đóng góp quỹ hoặc thi đấu</p>
+                <p className="text-xs text-slate-500 leading-relaxed">
+                  Bảng chỉ tổng hợp các trận đã có kết quả tại tab Ghi Trận, các đội giải đấu có gắn thành viên CLB
+                  và các khoản đóng quỹ của thành viên CLB.
+                </p>
+              </div>
+            ) : (
             <div className="divide-y divide-slate-800/80">
               {fundLossesMembers.map((m, idx) => {
                 const lossRate = getLossRate(m);
@@ -390,6 +413,7 @@ export const LeaderboardView: React.FC = () => {
                 );
               })}
             </div>
+            )}
           </div>
         </div>
       )}

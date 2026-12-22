@@ -22,6 +22,7 @@ interface ClubViewGateModalProps {
   isOpen: boolean;
   onClose: () => void;
   onOpenAdminLogin: () => void;
+  onReturnToReferee?: () => void;
   initialError?: string | null;
 }
 
@@ -30,6 +31,7 @@ export const ClubViewGateModal: React.FC<ClubViewGateModalProps> = ({
   isOpen,
   onClose,
   onOpenAdminLogin,
+  onReturnToReferee,
   initialError = null,
 }) => {
   const { setClubViewSession } = useAuth();
@@ -50,7 +52,6 @@ export const ClubViewGateModal: React.FC<ClubViewGateModalProps> = ({
     setPassword('');
     setShowPassword(false);
     setSubmitting(false);
-    setErrorMsg(null);
   }, [club.id]);
 
   if (!isOpen) return null;
@@ -163,7 +164,7 @@ export const ClubViewGateModal: React.FC<ClubViewGateModalProps> = ({
               </div>
             </form>
 
-            <div className="pt-2 border-t border-slate-800 text-center">
+            <div className="pt-2 border-t border-slate-800 text-center space-y-2">
               <button
                 type="button"
                 onClick={onOpenAdminLogin}
@@ -172,6 +173,19 @@ export const ClubViewGateModal: React.FC<ClubViewGateModalProps> = ({
                 <ShieldCheck className="w-3.5 h-3.5" />
                 <span>Admin CLB? Đăng nhập tài khoản quản trị</span>
               </button>
+              {onReturnToReferee && (
+                <div>
+                  <button
+                    type="button"
+                    onClick={onReturnToReferee}
+                    className="text-[11px] text-emerald-300 hover:text-emerald-200 font-bold inline-flex items-center gap-1 transition cursor-pointer"
+                    data-testid="referee-return-button-modal"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    <span>Quay lại màn trọng tài</span>
+                  </button>
+                </div>
+              )}
             </div>
           </>
         ) : (

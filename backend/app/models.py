@@ -8,6 +8,7 @@ from sqlalchemy import (
     String,
     Text,
     TypeDecorator,
+    UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -149,6 +150,7 @@ class Tournament(Base):
     start_date: Mapped[str | None] = mapped_column(String(20))
     end_date: Mapped[str | None] = mapped_column(String(20))
     rules_note: Mapped[str | None] = mapped_column(Text)
+    live_rules_json: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
 
 
@@ -160,6 +162,18 @@ class TournamentGroup(Base):
         ForeignKey("tournaments.id", ondelete="CASCADE"), nullable=False, index=True
     )
     name: Mapped[str] = mapped_column(String(50), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+
+
+class TournamentCourt(Base):
+    __tablename__ = "tournament_courts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    tournament_id: Mapped[int] = mapped_column(
+        ForeignKey("tournaments.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(80), nullable=False)
+    order_index: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
 
 
@@ -258,6 +272,9 @@ class TournamentMatch(Base):
     status: Mapped[str] = mapped_column(String(20), default="pending", nullable=False)
     order_index: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     scheduled_at: Mapped[str | None] = mapped_column(String(120))
+    court_id: Mapped[int | None] = mapped_column(
+        ForeignKey("tournament_courts.id", ondelete="SET NULL"), index=True
+    )
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
 
 
@@ -317,3 +334,169 @@ class ServiceRuntimeConfig(Base):
     key: Mapped[str] = mapped_column(String(120), primary_key=True)
     value_json: Mapped[str] = mapped_column(Text, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+
+
+class RefereeAccount(Base):
+    __tablename__ = "referee_accounts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    phone: Mapped[str | None] = mapped_column(String(30), unique=True, index=True)
+    full_name: Mapped[str] = mapped_column(String(160), nullable=False)
+    password_hash: Mapped[str | None] = mapped_column(Text)
+    google_sub: Mapped[str | None] = mapped_column(String(128), unique=True, index=True)
+    email: Mapped[str | None] = mapped_column(String(255))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+
+
+class TournamentRefereeInvite(Base):
+    __tablename__ = "tournament_referee_invites"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    tournament_id: Mapped[int] = mapped_column(
+        ForeignKey("tournaments.id", ondelete="CASCADE"), unique=True, nullable=False, index=True
+    )
+    club_id: Mapped[int] = mapped_column(
+        ForeignKey("clubs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    created_by: Mapped[str | None] = mapped_column(String(100))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+
+class TournamentReferee(Base):
+    __tablename__ = "tournament_referees"
+    __table_args__ = (
+        UniqueConstraint("tournament_id", "referee_id", name="uq_tournament_referee"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    tournament_id: Mapped[int] = mapped_column(
+        ForeignKey("tournaments.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    club_id: Mapped[int] = mapped_column(
+        ForeignKey("clubs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    referee_id: Mapped[int] = mapped_column(
+        ForeignKey("referee_accounts.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    joined_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+
+class TournamentMatchReferee(Base):
+    __tablename__ = "tournament_match_referees"
+    __table_args__ = (
+        UniqueConstraint("tournament_match_id", name="uq_tournament_match_referee"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    tournament_id: Mapped[int] = mapped_column(
+        ForeignKey("tournaments.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    club_id: Mapped[int] = mapped_column(
+        ForeignKey("clubs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    tournament_match_id: Mapped[int] = mapped_column(
+        ForeignKey("tournament_matches.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    referee_id: Mapped[int] = mapped_column(
+        ForeignKey("referee_accounts.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    assigned_by: Mapped[str | None] = mapped_column(String(100))
+    assigned_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+
+
+class LiveMatch(Base):
+    __tablename__ = "live_matches"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    club_id: Mapped[int] = mapped_column(
+        ForeignKey("clubs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    tournament_id: Mapped[int | None] = mapped_column(
+        ForeignKey("tournaments.id", ondelete="CASCADE"), index=True
+    )
+    tournament_match_id: Mapped[int | None] = mapped_column(
+        ForeignKey("tournament_matches.id", ondelete="CASCADE"), index=True
+    )
+    kind: Mapped[str] = mapped_column(String(20), default="club", nullable=False)
+    sport: Mapped[str] = mapped_column(String(50), default="Cầu lông", nullable=False)
+    match_type: Mapped[str] = mapped_column(String(20), default="doubles", nullable=False)
+    title: Mapped[str | None] = mapped_column(String(255))
+    team1_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    team2_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    team1_player1_id: Mapped[int | None] = mapped_column(ForeignKey("members.id", ondelete="SET NULL"))
+    team1_player2_id: Mapped[int | None] = mapped_column(ForeignKey("members.id", ondelete="SET NULL"))
+    team2_player1_id: Mapped[int | None] = mapped_column(ForeignKey("members.id", ondelete="SET NULL"))
+    team2_player2_id: Mapped[int | None] = mapped_column(ForeignKey("members.id", ondelete="SET NULL"))
+    loss_fee_per_player: Mapped[int] = mapped_column(Integer, default=20000, nullable=False)
+    court_name: Mapped[str | None] = mapped_column(String(100))
+    note: Mapped[str | None] = mapped_column(Text)
+    rules_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    state_json: Mapped[str] = mapped_column(
+        Text, nullable=False, default='{"periods":[[0,0]],"currentPeriod":0}'
+    )
+    public_view: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="live", nullable=False, index=True)
+    seq: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    final_score_text: Mapped[str | None] = mapped_column(String(255))
+    final_winner_side: Mapped[int | None] = mapped_column(Integer)
+    final_match_id: Mapped[int | None] = mapped_column(ForeignKey("matches.id", ondelete="SET NULL"))
+    controller_referee_id: Mapped[int | None] = mapped_column(Integer)
+    controller_referee_account_id: Mapped[int | None] = mapped_column(Integer)
+    controller_label: Mapped[str | None] = mapped_column(String(160))
+    controller_is_admin: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    controller_last_active_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    created_by: Mapped[str | None] = mapped_column(String(100))
+    finalized_by: Mapped[str | None] = mapped_column(String(100))
+    finalized_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+
+
+class LiveReferee(Base):
+    __tablename__ = "live_referees"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    live_match_id: Mapped[int] = mapped_column(
+        ForeignKey("live_matches.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    club_id: Mapped[int] = mapped_column(
+        ForeignKey("clubs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    created_by: Mapped[str | None] = mapped_column(String(100))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+    last_seen_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+
+class LiveScoreEvent(Base):
+    __tablename__ = "live_score_events"
+    __table_args__ = (
+        UniqueConstraint("live_match_id", "event_id", name="uq_live_event_id"),
+        UniqueConstraint("live_match_id", "seq", name="uq_live_event_seq"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    live_match_id: Mapped[int] = mapped_column(
+        ForeignKey("live_matches.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    seq: Mapped[int] = mapped_column(Integer, nullable=False)
+    event_id: Mapped[str] = mapped_column(String(100), nullable=False)
+    action: Mapped[str] = mapped_column(String(20), nullable=False)
+    side: Mapped[int | None] = mapped_column(Integer)
+    actor_type: Mapped[str] = mapped_column(String(20), default="referee", nullable=False)
+    actor_name: Mapped[str | None] = mapped_column(String(120))
+    actor_referee_id: Mapped[int | None] = mapped_column(Integer)
+    actor_referee_account_id: Mapped[int | None] = mapped_column(Integer)
+    before_json: Mapped[str] = mapped_column(Text, nullable=False)
+    after_json: Mapped[str] = mapped_column(Text, nullable=False)
+    undone: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    undone_by: Mapped[str | None] = mapped_column(String(100))
+    target_seq: Mapped[int | None] = mapped_column(Integer)
+    client_timestamp: Mapped[str | None] = mapped_column(String(40))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)

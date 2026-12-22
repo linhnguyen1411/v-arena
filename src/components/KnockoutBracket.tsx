@@ -76,7 +76,20 @@ const BracketMatchCard: React.FC<{
   isClubAdmin: boolean;
   onRecordMatch: (match: TournamentMatch) => void;
   onCreateMatch?: (draft: KnockoutMatchDraft) => void;
-}> = ({ slot, isFinal, isThirdPlace, isClubAdmin, onRecordMatch, onCreateMatch }) => {
+  scoreEntryLocked?: boolean;
+  scoreLockReason?: string | null;
+  scheduleLocked?: boolean;
+}> = ({
+  slot,
+  isFinal,
+  isThirdPlace,
+  isClubAdmin,
+  onRecordMatch,
+  onCreateMatch,
+  scoreEntryLocked = false,
+  scoreLockReason = null,
+  scheduleLocked = false,
+}) => {
   const { match } = slot;
   const isCompleted = match?.status === 'completed';
   const parsed = match ? parseScoresPerSide(match.score) : null;
@@ -206,15 +219,23 @@ const BracketMatchCard: React.FC<{
           <button
             type="button"
             onClick={() => onRecordMatch(match)}
-            className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-400 hover:text-emerald-300 transition cursor-pointer"
+            disabled={scoreEntryLocked}
+            title={scoreEntryLocked ? scoreLockReason || undefined : undefined}
+            className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-400 hover:text-emerald-300 disabled:text-slate-500 disabled:cursor-not-allowed disabled:hover:text-slate-500 transition cursor-pointer"
           >
             <Edit3 className="w-3 h-3" />
-            <span>{isCompleted ? 'Sửa Tỉ Số' : 'Nhập Tỉ Số'}</span>
+            <span>
+              {isCompleted
+                ? 'Sửa Tỉ Số'
+                : scoreEntryLocked
+                  ? 'Chưa mở tỉ số'
+                  : 'Bắt Đầu Trận'}
+            </span>
           </button>
         </div>
       )}
 
-      {isClubAdmin && !match && onCreateMatch && (
+      {isClubAdmin && !match && onCreateMatch && !scheduleLocked && (
         <div className="px-3 py-1.5 bg-slate-950/60 border-t border-slate-800/80 flex justify-end">
           <button
             type="button"
@@ -297,6 +318,14 @@ export const KnockoutBracket: React.FC<KnockoutBracketProps> = ({
     [matches]
   );
 
+  const tournamentStatus = tournament.status || 'scheduled';
+  const isGroupKnockout = tournament.format === 'group_stage_knockout';
+  const isTournamentScheduled = tournamentStatus === 'scheduled' || tournamentStatus === 'draft';
+  const isTournamentCompleted = tournamentStatus === 'completed';
+  const scoreLockReason = isTournamentScheduled
+    ? "Giải đấu chưa bắt đầu. Vui lòng bấm 'Bắt Đầu Giải' trước khi bắt đầu trận."
+    : null;
+
   // Projected top teams per group (for helpful empty-bracket previews)
   const projectedGroupQualifiers = useMemo(() => {
     return groups.map((g) => {
@@ -332,10 +361,26 @@ export const KnockoutBracket: React.FC<KnockoutBracketProps> = ({
 
   const qfSlots: BracketSlotData[] = useMemo(() => {
     if (!showQuarterFinals) return [];
+    const groupLabel = (index: number) =>
+      groups[index]?.name || `Bảng ${String.fromCharCode(65 + index)}`;
     return [0, 1, 2, 3].map((idx) => {
       const m = qfMatches[idx] || null;
-      const t1 = formatTeamLabel(m?.team1Id, teamsMap, 'Chờ đội');
-      const t2 = formatTeamLabel(m?.team2Id, teamsMap, 'Chờ đội');
+      let fallback1 = 'Chờ xác định';
+      let fallback2 = 'Chờ xác định';
+      if (isGroupKnockout && groups.length >= 4) {
+        const pairIndex = Math.floor(idx / 2);
+        const firstGroup = groupLabel(pairIndex * 2);
+        const secondGroup = groupLabel(pairIndex * 2 + 1);
+        if (idx % 2 === 0) {
+          fallback1 = `Nhất ${firstGroup}`;
+          fallback2 = `Nhì ${secondGroup}`;
+        } else {
+          fallback1 = `Nhất ${secondGroup}`;
+          fallback2 = `Nhì ${firstGroup}`;
+        }
+      }
+      const t1 = formatTeamLabel(m?.team1Id, teamsMap, fallback1);
+      const t2 = formatTeamLabel(m?.team2Id, teamsMap, fallback2);
       return {
         match: m,
         label: `Tứ Kết ${idx + 1}`,
@@ -349,46 +394,27 @@ export const KnockoutBracket: React.FC<KnockoutBracketProps> = ({
         team2IsProjected: t2.isProjected,
       };
     });
-  }, [showQuarterFinals, qfMatches, teamsMap]);
+  }, [showQuarterFinals, qfMatches, teamsMap, groups, isGroupKnockout]);
 
   const sfSlots: BracketSlotData[] = useMemo(() => {
     if (!showSemiFinals) return [];
     return [0, 1].map((idx) => {
       const m = sfMatches[idx] || null;
-
       let fallback1 = 'Chờ xác định';
       let fallback2 = 'Chờ xác định';
-      let projectedId1: number | null = null;
-      let projectedId2: number | null = null;
 
       if (showQuarterFinals) {
-        const q1 = qfSlots[idx * 2]?.match;
-        const q2 = qfSlots[idx * 2 + 1]?.match;
-        if (q1?.winnerTeamId && teamsMap.has(q1.winnerTeamId)) {
-          fallback1 = teamsMap.get(q1.winnerTeamId)!.name;
-          projectedId1 = q1.winnerTeamId;
-        } else {
-          fallback1 = `Thắng Tứ Kết ${idx * 2 + 1}`;
-        }
-        if (q2?.winnerTeamId && teamsMap.has(q2.winnerTeamId)) {
-          fallback2 = teamsMap.get(q2.winnerTeamId)!.name;
-          projectedId2 = q2.winnerTeamId;
-        } else {
-          fallback2 = `Thắng Tứ Kết ${idx * 2 + 2}`;
-        }
-      } else if (projectedGroupQualifiers.length >= 2) {
-        const gA = projectedGroupQualifiers[0];
-        const gB = projectedGroupQualifiers[1];
+        fallback1 = `Thắng Tứ Kết ${idx * 2 + 1}`;
+        fallback2 = `Thắng Tứ Kết ${idx * 2 + 2}`;
+      } else if (isGroupKnockout && groups.length >= 2) {
+        const firstGroup = groups[0].name;
+        const secondGroup = groups[1].name;
         if (idx === 0) {
-          fallback1 = gA.first ? `${gA.first.name} (Nhất ${gA.groupName})` : `Nhất ${gA.groupName}`;
-          fallback2 = gB.second ? `${gB.second.name} (Nhì ${gB.groupName})` : `Nhì ${gB.groupName}`;
-          projectedId1 = gA.first?.id ?? null;
-          projectedId2 = gB.second?.id ?? null;
+          fallback1 = `Nhất ${firstGroup}`;
+          fallback2 = `Nhì ${secondGroup}`;
         } else {
-          fallback1 = gB.first ? `${gB.first.name} (Nhất ${gB.groupName})` : `Nhất ${gB.groupName}`;
-          fallback2 = gA.second ? `${gA.second.name} (Nhì ${gA.groupName})` : `Nhì ${gA.groupName}`;
-          projectedId1 = gB.first?.id ?? null;
-          projectedId2 = gA.second?.id ?? null;
+          fallback1 = `Nhất ${secondGroup}`;
+          fallback2 = `Nhì ${firstGroup}`;
         }
       }
 
@@ -402,49 +428,29 @@ export const KnockoutBracket: React.FC<KnockoutBracketProps> = ({
         orderIndex: 20 + idx,
         team1Name: t1.name,
         team2Name: t2.name,
-        team1Id: m?.team1Id ?? projectedId1,
-        team2Id: m?.team2Id ?? projectedId2,
+        team1Id: m?.team1Id ?? null,
+        team2Id: m?.team2Id ?? null,
         team1IsProjected: t1.isProjected,
         team2IsProjected: t2.isProjected,
       };
     });
-  }, [showSemiFinals, sfMatches, showQuarterFinals, qfSlots, projectedGroupQualifiers, teamsMap]);
+  }, [showSemiFinals, sfMatches, showQuarterFinals, groups, isGroupKnockout, teamsMap]);
 
   const finalSlot: BracketSlotData = useMemo(() => {
     const m = finalMatches[0] || null;
     let fallback1 = 'Chờ xác định';
     let fallback2 = 'Chờ xác định';
-    let projectedId1: number | null = null;
-    let projectedId2: number | null = null;
 
     if (showSemiFinals) {
-      const s1 = sfSlots[0]?.match;
-      const s2 = sfSlots[1]?.match;
-      if (s1?.winnerTeamId && teamsMap.has(s1.winnerTeamId)) {
-        fallback1 = teamsMap.get(s1.winnerTeamId)!.name;
-        projectedId1 = s1.winnerTeamId;
-      } else {
-        fallback1 = 'Thắng Bán Kết 1';
-      }
-      if (s2?.winnerTeamId && teamsMap.has(s2.winnerTeamId)) {
-        fallback2 = teamsMap.get(s2.winnerTeamId)!.name;
-        projectedId2 = s2.winnerTeamId;
-      } else {
-        fallback2 = 'Thắng Bán Kết 2';
-      }
-    } else if (projectedGroupQualifiers.length === 1) {
-      const only = projectedGroupQualifiers[0];
-      fallback1 = only.first ? only.first.name : `Nhất ${only.groupName}`;
-      fallback2 = only.second ? only.second.name : `Nhì ${only.groupName}`;
-      projectedId1 = only.first?.id ?? null;
-      projectedId2 = only.second?.id ?? null;
-    } else if (projectedGroupQualifiers.length >= 2) {
-      const gA = projectedGroupQualifiers[0];
-      const gB = projectedGroupQualifiers[1];
-      fallback1 = gA.first ? gA.first.name : `Nhất ${gA.groupName}`;
-      fallback2 = gB.first ? gB.first.name : `Nhất ${gB.groupName}`;
-      projectedId1 = gA.first?.id ?? null;
-      projectedId2 = gB.first?.id ?? null;
+      fallback1 = 'Thắng Bán Kết 1';
+      fallback2 = 'Thắng Bán Kết 2';
+    } else if (isGroupKnockout && groups.length === 1) {
+      const onlyGroup = groups[0].name;
+      fallback1 = `Nhất ${onlyGroup}`;
+      fallback2 = `Nhì ${onlyGroup}`;
+    } else if (isGroupKnockout && groups.length >= 2) {
+      fallback1 = `Nhất ${groups[0].name}`;
+      fallback2 = `Nhất ${groups[1].name}`;
     }
 
     const t1 = formatTeamLabel(m?.team1Id, teamsMap, fallback1);
@@ -457,12 +463,12 @@ export const KnockoutBracket: React.FC<KnockoutBracketProps> = ({
       orderIndex: 30,
       team1Name: t1.name,
       team2Name: t2.name,
-      team1Id: m?.team1Id ?? projectedId1,
-      team2Id: m?.team2Id ?? projectedId2,
+      team1Id: m?.team1Id ?? null,
+      team2Id: m?.team2Id ?? null,
       team1IsProjected: t1.isProjected,
       team2IsProjected: t2.isProjected,
     };
-  }, [finalMatches, showSemiFinals, sfSlots, projectedGroupQualifiers, teamsMap]);
+  }, [finalMatches, showSemiFinals, groups, isGroupKnockout, teamsMap]);
 
   const thirdPlaceSlot: BracketSlotData | null = useMemo(() => {
     if (thirdMatches.length === 0) return null;
@@ -498,12 +504,39 @@ export const KnockoutBracket: React.FC<KnockoutBracketProps> = ({
     Boolean(finalSlot.match?.winnerTeamId) ||
     Boolean(tournament.championTeam && tournament.championTeam !== 'Chờ xác định');
 
+  const expectedKnockoutMatches = useMemo(() => {
+    if (tournament.format === 'knockout') {
+      const count = teams.filter((team) => !team.isPending).length;
+      if (count < 2 || count > 8) return 0;
+      const size = count > 4 ? 8 : count > 2 ? 4 : 2;
+      return size - 1;
+    }
+    if (tournament.format === 'group_stage_knockout') {
+      if (groups.length === 1) return 1;
+      if (groups.length === 2) return 3;
+      if (groups.length === 4) return 7;
+      return knockoutBracketSize > 0 ? knockoutBracketSize - 1 : 0;
+    }
+    return 0;
+  }, [tournament.format, teams, groups.length, knockoutBracketSize]);
+
   const knockoutMatches = useMemo(
-    () => matches.filter((m) => m.stage !== 'group'),
+    () =>
+      matches.filter(
+        (m) => m.stage === 'quarter_final' || m.stage === 'semi_final' || m.stage === 'final'
+      ),
     [matches]
   );
   const completedGroupCount = groupMatches.filter((m) => m.status === 'completed').length;
   const completedKnockoutCount = knockoutMatches.filter((m) => m.status === 'completed').length;
+  const totalKnockoutMatches = expectedKnockoutMatches > 0 ? expectedKnockoutMatches : knockoutMatches.length;
+  const completedQfCount = qfMatches.filter((m) => m.status === 'completed').length;
+  const completedSfCount = sfMatches.filter((m) => m.status === 'completed').length;
+  const expectedQfTotal = Math.max(qfMatches.length, knockoutBracketSize === 8 ? 4 : 0);
+  const expectedSfTotal = Math.max(
+    sfMatches.length,
+    knockoutBracketSize >= 4 || showQuarterFinals ? 2 : 0
+  );
 
   const progressSteps = [
     ...(tournament.format !== 'knockout'
@@ -523,8 +556,8 @@ export const KnockoutBracket: React.FC<KnockoutBracketProps> = ({
       ? [
           {
             label: 'Tứ Kết',
-            detail: `${qfMatches.filter((m) => m.status === 'completed').length}/${Math.max(qfMatches.length, 4)} trận`,
-            done: qfMatches.length > 0 && qfMatches.every((m) => m.status === 'completed'),
+            detail: `${completedQfCount}/${expectedQfTotal} trận`,
+            done: expectedQfTotal > 0 && completedQfCount === expectedQfTotal,
             active: qfMatches.some((m) => m.status === 'pending'),
           },
         ]
@@ -533,8 +566,8 @@ export const KnockoutBracket: React.FC<KnockoutBracketProps> = ({
       ? [
           {
             label: 'Bán Kết',
-            detail: `${sfMatches.filter((m) => m.status === 'completed').length}/${Math.max(sfMatches.length, 2)} trận`,
-            done: sfMatches.length > 0 && sfMatches.every((m) => m.status === 'completed'),
+            detail: `${completedSfCount}/${expectedSfTotal} trận`,
+            done: expectedSfTotal > 0 && completedSfCount === expectedSfTotal,
             active: sfMatches.some((m) => m.status === 'pending'),
           },
         ]
@@ -569,7 +602,7 @@ export const KnockoutBracket: React.FC<KnockoutBracketProps> = ({
                 : 'Giải đấu hiện đang chạy thể thức Vòng tròn tính điểm. Vòng loại trực tiếp sẽ hiển thị khi Admin CLB mở trận tranh cúp.'}
             </p>
           </div>
-          {isClubAdmin && onCreateMatch && (
+          {isClubAdmin && onCreateMatch && !isTournamentCompleted && (
             <button
               type="button"
               onClick={() =>
@@ -598,7 +631,13 @@ export const KnockoutBracket: React.FC<KnockoutBracketProps> = ({
             <span>Sơ Đồ Thi Đấu &amp; Tiến Độ Giải</span>
           </h3>
           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400 font-mono tabular-nums">
-            <span>Vòng loại trực tiếp: {completedKnockoutCount}/{Math.max(knockoutMatches.length, 1)} trận hoàn thành</span>
+            {totalKnockoutMatches > 0 ? (
+              <span>
+                Vòng loại trực tiếp: {completedKnockoutCount}/{totalKnockoutMatches} trận hoàn thành
+              </span>
+            ) : (
+              <span>Chưa có vòng loại trực tiếp</span>
+            )}
             {groupMatches.length > 0 && (
               <>
                 <span aria-hidden="true">·</span>
@@ -606,9 +645,19 @@ export const KnockoutBracket: React.FC<KnockoutBracketProps> = ({
               </>
             )}
           </div>
+          {isTournamentScheduled && (
+            <p className="text-[11px] text-amber-300/90">
+              Giải đấu chưa bắt đầu. Vui lòng bấm &quot;Bắt Đầu Giải&quot; trước khi bắt đầu trận.
+            </p>
+          )}
+          {isTournamentCompleted && (
+            <p className="text-[11px] text-emerald-300/90">
+              Giải đấu đã kết thúc — chỉ có thể sửa tỉ số trận đấu, không thể thêm trận hoặc xếp lịch mới.
+            </p>
+          )}
         </div>
 
-        {isClubAdmin && onCreateMatch && (
+        {isClubAdmin && onCreateMatch && !isTournamentCompleted && (
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
@@ -690,6 +739,9 @@ export const KnockoutBracket: React.FC<KnockoutBracketProps> = ({
                       isClubAdmin={isClubAdmin}
                       onRecordMatch={onRecordMatch}
                       onCreateMatch={onCreateMatch}
+                      scoreEntryLocked={isTournamentScheduled}
+                      scoreLockReason={scoreLockReason}
+                      scheduleLocked={isTournamentCompleted}
                     />
                   </div>
                 ))}
@@ -716,6 +768,9 @@ export const KnockoutBracket: React.FC<KnockoutBracketProps> = ({
                       isClubAdmin={isClubAdmin}
                       onRecordMatch={onRecordMatch}
                       onCreateMatch={onCreateMatch}
+                      scoreEntryLocked={isTournamentScheduled}
+                      scoreLockReason={scoreLockReason}
+                      scheduleLocked={isTournamentCompleted}
                     />
                   </div>
                 ))}
@@ -736,6 +791,9 @@ export const KnockoutBracket: React.FC<KnockoutBracketProps> = ({
                     isClubAdmin={isClubAdmin}
                     onRecordMatch={onRecordMatch}
                     onCreateMatch={onCreateMatch}
+                    scoreEntryLocked={isTournamentScheduled}
+                    scoreLockReason={scoreLockReason}
+                    scheduleLocked={isTournamentCompleted}
                   />
                 </div>
 
@@ -777,6 +835,9 @@ export const KnockoutBracket: React.FC<KnockoutBracketProps> = ({
                       isClubAdmin={isClubAdmin}
                       onRecordMatch={onRecordMatch}
                       onCreateMatch={onCreateMatch}
+                      scoreEntryLocked={isTournamentScheduled}
+                      scoreLockReason={scoreLockReason}
+                      scheduleLocked={isTournamentCompleted}
                     />
                   </div>
                 ))}
@@ -795,6 +856,9 @@ export const KnockoutBracket: React.FC<KnockoutBracketProps> = ({
                     isClubAdmin={isClubAdmin}
                     onRecordMatch={onRecordMatch}
                     onCreateMatch={onCreateMatch}
+                    scoreEntryLocked={isTournamentScheduled}
+                    scoreLockReason={scoreLockReason}
+                    scheduleLocked={isTournamentCompleted}
                   />
                 </div>
 
@@ -868,6 +932,9 @@ export const KnockoutBracket: React.FC<KnockoutBracketProps> = ({
                     isClubAdmin={isClubAdmin}
                     onRecordMatch={onRecordMatch}
                     onCreateMatch={onCreateMatch}
+                    scoreEntryLocked={isTournamentScheduled}
+                    scoreLockReason={scoreLockReason}
+                    scheduleLocked={isTournamentCompleted}
                   />
                 </div>
 
@@ -905,6 +972,9 @@ export const KnockoutBracket: React.FC<KnockoutBracketProps> = ({
               isClubAdmin={isClubAdmin}
               onRecordMatch={onRecordMatch}
               onCreateMatch={onCreateMatch}
+              scoreEntryLocked={isTournamentScheduled}
+              scoreLockReason={scoreLockReason}
+              scheduleLocked={isTournamentCompleted}
             />
           </div>
         </div>

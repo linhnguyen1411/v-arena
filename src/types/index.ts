@@ -86,6 +86,14 @@ export interface Transaction {
   createdAt: string;
 }
 
+export interface TournamentCourt {
+  id: number;
+  tournamentId: number;
+  name: string;
+  orderIndex: number;
+  createdAt: string;
+}
+
 export interface Tournament {
   id: number;
   clubId: number;
@@ -102,6 +110,8 @@ export interface Tournament {
   startDate: string | null;
   endDate: string | null;
   rulesNote: string | null;
+  liveRules?: LiveRules | null;
+  courts?: TournamentCourt[];
   createdAt: string;
 }
 
@@ -148,7 +158,18 @@ export interface TournamentMatch {
   status: 'pending' | 'completed';
   orderIndex: number;
   scheduledAt: string | null;
+  courtId?: number | null;
+  courtName?: string | null;
   createdAt: string;
+  assignedRefereeId?: number | null;
+  assignedRefereeName?: string | null;
+}
+
+export interface MatchRefereeAssignResult {
+  success: boolean;
+  matchId: number;
+  refereeId: number | null;
+  refereeName: string | null;
 }
 
 export interface ImportPlayer {
@@ -219,6 +240,8 @@ export interface PublicStats {
 export interface PublicConfig {
   maxTournamentGroups: number;
   maxKnockoutTeams: number;
+  googleClientId: string;
+  googleEnabled: boolean;
 }
 
 export interface JoinTokenCreated {
@@ -323,4 +346,262 @@ export interface SuperOverview {
   clubs: SuperClubRow[];
   recentMatches: SuperRecentMatch[];
   recentTransactions: SuperRecentTransaction[];
+}
+
+export type LiveScoringMode = 'points' | 'games' | 'goals';
+
+export interface LiveRules {
+  preset: string;
+  sport: string;
+  scoringMode: LiveScoringMode;
+  pointsToWin: number | null;
+  winBy: number;
+  cap: number | null;
+  setsToWin: number;
+  allowDraw: boolean;
+  scoreUnit: string;
+  label: string;
+}
+
+export interface LiveState {
+  periods: [number, number][];
+  currentPeriod: number;
+}
+
+export interface LiveEvaluation {
+  setsWon: [number, number];
+  currentPeriod: number;
+  current: [number, number];
+  periodWinnerSide: 1 | 2 | null;
+  periodSuggested: boolean;
+  suggestedPeriodWinnerSide: 1 | 2 | null;
+  finishSuggested: boolean;
+  suggestedWinnerSide: 1 | 2 | null;
+  canFinalize: boolean;
+}
+
+export interface LiveControllerInfo {
+  label: string | null;
+  refereeId: number | null;
+  accountId: number | null;
+  isAdmin: boolean;
+  lastActiveAt: string | null;
+  active: boolean;
+}
+
+export interface LiveHistoryEvent {
+  seq: number;
+  eventId: string;
+  action: string;
+  side: number | null;
+  actorName: string;
+  actorRole: string;
+  actorRefereeId: number | null;
+  before: LiveState;
+  after: LiveState;
+  undone: boolean;
+  undoneBy: string | null;
+  targetSeq: number | null;
+  createdAt: string;
+  clientTimestamp: string | null;
+}
+
+export interface LiveSnapshot {
+  id: number;
+  clubId: number;
+  clubName: string;
+  clubSlug: string;
+  tournamentId: number | null;
+  tournamentName: string | null;
+  tournamentMatchId: number | null;
+  kind: 'club' | 'tournament';
+  sport: string;
+  matchType: 'singles' | 'doubles';
+  courtName?: string;
+  title: string;
+  team1Name: string;
+  team2Name: string;
+  status: 'live' | 'finalized' | 'cancelled';
+  rules: LiveRules;
+  state: LiveState;
+  score: {
+    team1: number;
+    team2: number;
+    periods: [number, number][];
+    currentPeriod: number;
+    setsWon: [number, number];
+  };
+  evaluation: LiveEvaluation;
+  finalScore: string | null;
+  finalWinnerSide: 1 | 2 | null;
+  finalMatchId: number | null;
+  publicView: boolean;
+  seq: number;
+  controller: LiveControllerInfo | null;
+  undoAvailable: boolean;
+  rulesLocked: boolean;
+  history?: LiveHistoryEvent[];
+  referee?: {
+    id: number;
+    accountId?: number;
+    name: string;
+    liveId: number;
+    kind?: 'legacy' | 'account';
+  };
+  finalizedAt: string | null;
+  finalizedBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+  serverTime: string;
+}
+
+export interface LiveListOut {
+  liveMatches: LiveSnapshot[];
+  serverTime: string;
+}
+
+export interface LiveRefereeCreated {
+  id: number;
+  name: string;
+  token: string;
+  refereeUrl: string;
+  createdAt: string;
+  active: boolean;
+}
+
+export interface LiveRefereeRow {
+  id: number;
+  name: string;
+  createdAt: string;
+  revokedAt: string | null;
+  lastSeenAt: string | null;
+  active: boolean;
+  isController: boolean;
+  createdBy: string | null;
+}
+
+export interface RefereeProfile {
+  id: number;
+  fullName: string;
+  phone: string | null;
+  email: string | null;
+  hasPassword: boolean;
+  googleLinked: boolean;
+}
+
+export interface RefereeJoinedInfo {
+  tournamentId: number;
+  tournamentName: string;
+  joinedAt: string;
+}
+
+export interface RefereeAuthResponse {
+  token: string;
+  referee: RefereeProfile;
+  joined: RefereeJoinedInfo | null;
+}
+
+export interface RefereeInviteInfo {
+  tournamentId: number;
+  tournamentName: string;
+  clubId: number;
+  clubName: string;
+  clubSlug: string;
+  sport: string;
+  status: string;
+  startDate: string;
+  endDate: string;
+  googleEnabled: boolean;
+}
+
+export interface TournamentRefereeRow {
+  id: number;
+  refereeId: number;
+  fullName: string;
+  phone: string | null;
+  email: string | null;
+  joinedAt: string;
+  revokedAt: string | null;
+  active: boolean;
+}
+
+export interface TournamentRefereeInviteAdmin {
+  tournamentId: number;
+  tournamentName: string;
+  clubId: number;
+  active: boolean;
+  token: string | null;
+  inviteUrl: string | null;
+  createdAt: string | null;
+  createdBy: string | null;
+  updatedAt: string | null;
+  referees: TournamentRefereeRow[];
+}
+
+export interface RefereeTournamentSummary {
+  id: number;
+  name: string;
+  status: string;
+  sport: string;
+  startDate: string;
+  endDate: string;
+  clubId: number;
+  clubName: string;
+  clubSlug: string;
+  joinedAt: string;
+}
+
+export interface RefereeMeOut {
+  referee: RefereeProfile;
+  tournaments: RefereeTournamentSummary[];
+}
+
+export interface RefereeMatchRow {
+  id: number;
+  groupId: number | null;
+  groupName: string | null;
+  stage: string;
+  roundName: string;
+  team1Id: number | null;
+  team2Id: number | null;
+  team1Name: string;
+  team2Name: string;
+  score: string;
+  status: string;
+  orderIndex: number;
+  scheduledAt: string;
+  courtId?: number | null;
+  courtName?: string | null;
+  assignedRefereeId: number | null;
+  assignedRefereeName: string | null;
+  assignedToMe: boolean;
+  live: LiveSnapshot | null;
+}
+
+export interface RefereeWorkspaceCourt {
+  id: number;
+  name: string;
+  orderIndex: number;
+}
+
+export interface RefereeWorkspace {
+  tournament: {
+    id: number;
+    name: string;
+    status: string;
+    sport: string;
+    format: string;
+    matchType: string;
+    startDate: string;
+    endDate: string;
+    clubId: number;
+    clubName: string;
+    clubSlug: string;
+    liveRules: LiveRules;
+  };
+  referee: RefereeProfile;
+  matches: RefereeMatchRow[];
+  liveMatches: LiveSnapshot[];
+  courts?: RefereeWorkspaceCourt[];
+  serverTime: string;
 }

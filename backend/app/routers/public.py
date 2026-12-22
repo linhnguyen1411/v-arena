@@ -39,4 +39,6 @@ def public_config():
     return {
         "maxTournamentGroups": config.MAX_TOURNAMENT_GROUPS,
         "maxKnockoutTeams": _MAX_KNOCKOUT_TEAMS,
+        "googleClientId": config.GOOGLE_CLIENT_ID,
+        "googleEnabled": bool(config.GOOGLE_CLIENT_ID),
     }

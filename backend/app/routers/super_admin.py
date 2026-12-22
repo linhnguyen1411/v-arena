@@ -12,6 +12,7 @@ from ..models import (
     Tournament,
     TournamentGroup,
     TournamentMatch,
+    TournamentMatchReferee,
     TournamentTeam,
     Transaction,
 )
@@ -350,6 +351,11 @@ def super_delete_club(
     club_slug = club.slug
 
     tournament_ids = select(Tournament.id).where(Tournament.club_id == club_id)
+    db.execute(
+        delete(TournamentMatchReferee).where(
+            TournamentMatchReferee.club_id == club_id
+        )
+    )
     db.execute(delete(TournamentMatch).where(TournamentMatch.tournament_id.in_(tournament_ids)))
     db.execute(delete(TournamentTeam).where(TournamentTeam.tournament_id.in_(tournament_ids)))
     db.execute(delete(TournamentGroup).where(TournamentGroup.tournament_id.in_(tournament_ids)))

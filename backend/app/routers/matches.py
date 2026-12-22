@@ -86,15 +86,15 @@ def list_matches(
     )
 
 
-@router.post("", response_model=MatchOut, status_code=201)
-def create_match(
-    club_id: int,
+def create_club_match_record(
+    db: Session,
+    club: Club,
     payload: MatchCreate,
-    background_tasks: BackgroundTasks,
-    db: Session = Depends(get_db),
-    _admin: dict = Depends(require_club_admin),
-):
-    club = _get_club(db, club_id)
+    *,
+    recorded_by: str = "",
+) -> Match:
+    """Validate and persist a completed club match (stats + loss-fee transaction), without committing."""
+    club_id = club.id
     match_type = payload.match_type
     if match_type not in ("singles", "doubles"):
         raise HTTPException(status_code=400, detail="Thể thức trận đấu không hợp lệ")
@@ -132,7 +132,7 @@ def create_match(
         is_fund_paid=True,
         court_name=payload.court_name or "",
         note=payload.note or "",
-        recorded_by=_admin.get("username", ""),
+        recorded_by=recorded_by,
         played_at=utcnow(),
     )
     db.add(match)
@@ -164,23 +164,42 @@ def create_match(
                 recorded_by="Tự động",
             )
         )
+    return match
 
+
+def schedule_match_recorded_event(background_tasks: BackgroundTasks, club: Club, match: Match) -> None:
+    if satellite.classify_club(club) != "real":
+        return
+    background_tasks.add_task(
+        hlcp.send_event,
+        "match_record",
+        {
+            "club_id": str(club.id),
+            "sport": (club.sport or "Cầu lông").strip() or "Cầu lông",
+            "result_side": "home_win" if match.winner_team == 1 else "away_win",
+            "format": match.match_type,
+        },
+        object_type="match",
+        object_id=str(match.id),
+        occurred_at=match.played_at,
+    )
+
+
+@router.post("", response_model=MatchOut, status_code=201)
+def create_match(
+    club_id: int,
+    payload: MatchCreate,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    _admin: dict = Depends(require_club_admin),
+):
+    club = _get_club(db, club_id)
+    match = create_club_match_record(
+        db, club, payload, recorded_by=_admin.get("username", "")
+    )
     db.commit()
     db.refresh(match)
-    if satellite.classify_club(club) == "real":
-        background_tasks.add_task(
-            hlcp.send_event,
-            "match_record",
-            {
-                "club_id": str(club_id),
-                "sport": (club.sport or "Cầu lông").strip() or "Cầu lông",
-                "result_side": "home_win" if match.winner_team == 1 else "away_win",
-                "format": match.match_type,
-            },
-            object_type="match",
-            object_id=str(match.id),
-            occurred_at=match.played_at,
-        )
+    schedule_match_recorded_event(background_tasks, club, match)
     return match
 
 

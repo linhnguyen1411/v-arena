@@ -1,3 +1,4 @@
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
@@ -17,9 +18,11 @@ from .routers import (
     auth,
     clubs,
     finances,
+    live,
     matches,
     members,
     public,
+    referees,
     satellite,
     super_admin,
     tournaments,
@@ -38,6 +41,14 @@ def _run_light_migrations() -> None:
             conn.execute(
                 text("ALTER TABLE tournaments ADD COLUMN sport VARCHAR(50) NOT NULL DEFAULT 'Cầu lông'")
             )
+        if "live_rules_json" not in tournament_columns:
+            conn.execute(text("ALTER TABLE tournaments ADD COLUMN live_rules_json TEXT"))
+
+        tournament_match_columns = {
+            column["name"] for column in inspect(conn).get_columns("tournament_matches")
+        }
+        if "court_id" not in tournament_match_columns:
+            conn.execute(text("ALTER TABLE tournament_matches ADD COLUMN court_id INTEGER"))
 
         team_columns = {column["name"] for column in inspect(conn).get_columns("tournament_teams")}
         for column in ("player1_name", "player2_name"):
@@ -67,6 +78,19 @@ def _run_light_migrations() -> None:
             )
         if "region" not in club_columns:
             conn.execute(text("ALTER TABLE clubs ADD COLUMN region VARCHAR(120) NOT NULL DEFAULT ''"))
+
+        live_columns = {column["name"] for column in inspect(conn).get_columns("live_matches")}
+        if "controller_referee_account_id" not in live_columns:
+            conn.execute(
+                text("ALTER TABLE live_matches ADD COLUMN controller_referee_account_id INTEGER")
+            )
+        live_event_columns = {
+            column["name"] for column in inspect(conn).get_columns("live_score_events")
+        }
+        if "actor_referee_account_id" not in live_event_columns:
+            conn.execute(
+                text("ALTER TABLE live_score_events ADD COLUMN actor_referee_account_id INTEGER")
+            )
 
         # Throwing flowers is now visual-only; drop the old click counters.
         tables = set(inspect(conn).get_table_names())
@@ -119,23 +143,104 @@ app.add_middleware(
 
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+logger = logging.getLogger("varena.http")
+
+_GENERIC_HTTP_DETAILS = {
+    "bad request",
+    "conflict",
+    "forbidden",
+    "gateway timeout",
+    "internal server error",
+    "method not allowed",
+    "no content",
+    "not acceptable",
+    "not found",
+    "payload too large",
+    "request timeout",
+    "service unavailable",
+    "too many requests",
+    "unauthorized",
+    "unprocessable entity",
+}
+
+_STATUS_MESSAGES = {
+    400: "Yêu cầu không hợp lệ. Vui lòng kiểm tra dữ liệu và thử lại.",
+    401: "Phiên truy cập không hợp lệ hoặc đã hết hạn. Vui lòng đăng nhập lại.",
+    403: "Bạn không có quyền thực hiện thao tác này.",
+    404: "Không tìm thấy nội dung yêu cầu.",
+    405: "Phương thức yêu cầu không được hỗ trợ trên đường dẫn này. Vui lòng tải lại trang và thử lại.",
+    408: "Yêu cầu quá thời gian chờ. Vui lòng thử lại.",
+    409: "Dữ liệu đang xung đột hoặc đã thay đổi. Vui lòng tải lại trang và thử lại.",
+    413: "Dữ liệu gửi lên quá lớn.",
+    422: "Dữ liệu không hợp lệ. Vui lòng kiểm tra lại thông tin đã nhập.",
+    429: "Bạn thao tác quá nhanh. Vui lòng thử lại sau ít phút.",
+    500: "Máy chủ đang gặp sự cố. Vui lòng thử lại sau ít phút.",
+    502: "Máy chủ đang gặp sự cố. Vui lòng thử lại sau ít phút.",
+    503: "Máy chủ đang gặp sự cố. Vui lòng thử lại sau ít phút.",
+    504: "Máy chủ đang gặp sự cố. Vui lòng thử lại sau ít phút.",
+}
+
+
+def _status_message(status_code: int) -> str:
+    if status_code in _STATUS_MESSAGES:
+        return _STATUS_MESSAGES[status_code]
+    if status_code >= 500:
+        return "Máy chủ đang gặp sự cố. Vui lòng thử lại sau ít phút."
+    return "Không thể xử lý yêu cầu. Vui lòng thử lại."
+
+
+def _localize_http_detail(status_code: int, detail) -> str:
+    if status_code >= 500:
+        return _status_message(status_code)
+    if isinstance(detail, str):
+        text = detail.strip()
+        if text and text.lower() not in _GENERIC_HTTP_DETAILS:
+            return text
+    return _status_message(status_code)
+
 
 @app.exception_handler(StarletteHTTPException)
-async def http_exception_handler(_request: Request, exc: StarletteHTTPException):
+async def http_exception_handler(request: Request, exc: StarletteHTTPException):
+    message = _localize_http_detail(exc.status_code, exc.detail)
+    logger.warning(
+        "HTTP %s %s -> %s | detail=%r",
+        request.method,
+        request.url.path,
+        exc.status_code,
+        exc.detail,
+    )
     return JSONResponse(
         status_code=exc.status_code,
-        content={"error": exc.detail},
+        content={"error": message},
         headers=getattr(exc, "headers", None),
     )
 
 
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception):
+    logger.exception("Unhandled error on %s %s", request.method, request.url.path)
+    return JSONResponse(
+        status_code=500,
+        content={"error": "Máy chủ đang gặp sự cố. Vui lòng thử lại sau ít phút."},
+    )
+
+
 @app.exception_handler(RequestValidationError)
-async def validation_exception_handler(_request: Request, exc: RequestValidationError):
+async def validation_exception_handler(request: Request, exc: RequestValidationError):
     first = exc.errors()[0] if exc.errors() else {}
     location = ".".join(str(part) for part in first.get("loc", []) if part != "body")
     message = first.get("msg", "Dữ liệu không hợp lệ")
     detail = f"{location}: {message}" if location else message
-    return JSONResponse(status_code=422, content={"error": detail})
+    logger.warning(
+        "HTTP %s %s -> 422 | detail=%r",
+        request.method,
+        request.url.path,
+        detail,
+    )
+    return JSONResponse(
+        status_code=422,
+        content={"error": "Dữ liệu không hợp lệ. Vui lòng kiểm tra lại thông tin đã nhập."},
+    )
 
 
 @app.get("/api/health", tags=["health"])
@@ -166,6 +271,8 @@ app.include_router(members.router, prefix="/api")
 app.include_router(matches.router, prefix="/api")
 app.include_router(finances.router, prefix="/api")
 app.include_router(tournaments.router, prefix="/api")
+app.include_router(live.router, prefix="/api")
+app.include_router(referees.router, prefix="/api")
 app.include_router(super_admin.router, prefix="/api")
 app.include_router(public.router, prefix="/api")
 app.include_router(satellite.router, prefix="/api/v1")

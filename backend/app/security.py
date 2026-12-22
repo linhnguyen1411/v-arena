@@ -83,6 +83,7 @@ def create_club_view_token(
     club_id: int,
     *,
     join_token_id: int | None = None,
+    referee_id: int | None = None,
     expires_ms: int | None = None,
 ) -> str:
     exp = int(time.time() * 1000) + TOKEN_LIFETIME_MS
@@ -95,6 +96,8 @@ def create_club_view_token(
     }
     if join_token_id is not None:
         payload["joinTokenId"] = join_token_id
+    if referee_id is not None:
+        payload["refereeId"] = int(referee_id)
     return _create_token("view", payload)
 
 
@@ -107,6 +110,64 @@ def create_super_admin_token(username: str) -> str:
             "exp": int(time.time() * 1000) + TOKEN_LIFETIME_MS,
         },
     )
+
+
+INVITE_TOKEN_LIFETIME_MS = 1000 * 60 * 60 * 24 * 365 * 10
+
+
+def create_tournament_invite_token(tournament_id: int, version: int) -> str:
+    return _create_token(
+        "inv",
+        {
+            "tid": int(tournament_id),
+            "ver": int(version),
+            "exp": int(time.time() * 1000) + INVITE_TOKEN_LIFETIME_MS,
+        },
+    )
+
+
+def decode_tournament_invite_token(token: str) -> dict | None:
+    if not token or not token.startswith("inv."):
+        return None
+    payload = _decode_token("inv", token)
+    if payload and payload.get("tid") is not None:
+        return payload
+    return None
+
+
+def create_referee_token(account_id: int) -> str:
+    return _create_token(
+        "refacct",
+        {
+            "accountId": int(account_id),
+            "role": "referee",
+            "exp": int(time.time() * 1000) + TOKEN_LIFETIME_MS,
+        },
+    )
+
+
+def get_referee_account_payload(request: Request) -> dict | None:
+    candidate = request.headers.get("x-referee-session")
+    if not candidate:
+        auth_header = request.headers.get("authorization", "")
+        if auth_header.startswith("Bearer "):
+            candidate = auth_header[7:].strip()
+    if not candidate or not candidate.startswith("refacct."):
+        return None
+    payload = _decode_token("refacct", candidate)
+    if payload and payload.get("role") == "referee" and payload.get("accountId") is not None:
+        return payload
+    return None
+
+
+def require_referee_account(request: Request) -> dict:
+    payload = get_referee_account_payload(request)
+    if not payload:
+        raise HTTPException(
+            status_code=401,
+            detail="Phiên đăng nhập trọng tài không hợp lệ hoặc đã hết hạn. Vui lòng đăng nhập lại.",
+        )
+    return payload
 
 
 def get_super_admin_payload(request: Request) -> dict | None:
@@ -207,6 +268,32 @@ def require_club_access(request: Request, club_id: int, db=None) -> dict:
             raise HTTPException(
                 status_code=401,
                 detail="Mã QR vào nhanh đã hết hạn hoặc đã bị thu hồi. Vui lòng nhập mật khẩu CLB hoặc xin mã mới.",
+            )
+    referee_id = payload.get("refereeId")
+    if role == "club_view" and referee_id is not None:
+        # Referee bypass lasts only while the referee still belongs to a
+        # non-completed tournament of this club.
+        from sqlalchemy import select
+        from .models import Tournament, TournamentReferee
+
+        active = None
+        if db is not None:
+            active = db.scalar(
+                select(TournamentReferee.id)
+                .join(Tournament, Tournament.id == TournamentReferee.tournament_id)
+                .where(
+                    TournamentReferee.referee_id == int(referee_id),
+                    TournamentReferee.club_id == club_id,
+                    TournamentReferee.revoked_at.is_(None),
+                    Tournament.club_id == club_id,
+                    Tournament.status != "completed",
+                )
+                .limit(1)
+            )
+        if active is None:
+            raise HTTPException(
+                status_code=401,
+                detail="Quyền xem CLB bằng tài khoản trọng tài đã hết hiệu lực do giải đấu đã kết thúc hoặc quyền trọng tài đã thay đổi. Vui lòng nhập mật khẩu CLB để tiếp tục xem.",
             )
     return payload
 

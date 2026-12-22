@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from .. import hlcp, satellite
 from ..database import get_db
-from ..models import Club, ClubJoinToken
+from ..models import Club, ClubJoinToken, RefereeAccount, Tournament, TournamentReferee
 from ..schemas import (
     ClubAuthMultipleOut,
     ClubAuthOut,
@@ -25,6 +25,7 @@ from ..schemas import (
 from ..security import (
     create_club_admin_token,
     create_club_view_token,
+    get_referee_account_payload,
     hash_password,
     require_club_admin,
     slugify,
@@ -224,6 +225,48 @@ def verify_view(club_id: int, payload: ViewVerify, db: Session = Depends(get_db)
     if not verify_password(payload.password, club.view_password_hash):
         raise HTTPException(status_code=401, detail="Mật khẩu câu lạc bộ không chính xác")
     return {"success": True, "viewToken": create_club_view_token(club.id)}
+
+
+def _referee_has_open_tournament_in_club(db: Session, account_id: int, club_id: int) -> bool:
+    membership = db.scalar(
+        select(TournamentReferee.id)
+        .join(Tournament, Tournament.id == TournamentReferee.tournament_id)
+        .where(
+            TournamentReferee.referee_id == account_id,
+            TournamentReferee.club_id == club_id,
+            TournamentReferee.revoked_at.is_(None),
+            Tournament.club_id == club_id,
+            Tournament.status != "completed",
+        )
+        .limit(1)
+    )
+    return membership is not None
+
+
+@router.post("/{club_id}/verify-referee-view")
+def verify_referee_view(club_id: int, request: Request, db: Session = Depends(get_db)):
+    _get_club(db, club_id)
+    payload = get_referee_account_payload(request)
+    if not payload:
+        raise HTTPException(
+            status_code=401,
+            detail="Phiên đăng nhập trọng tài không hợp lệ hoặc đã hết hạn. Vui lòng đăng nhập lại hoặc nhập mật khẩu CLB.",
+        )
+    account_id = int(payload.get("accountId", -1))
+    if db.get(RefereeAccount, account_id) is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Tài khoản trọng tài không còn tồn tại. Vui lòng nhập mật khẩu CLB để tiếp tục xem.",
+        )
+    if not _referee_has_open_tournament_in_club(db, account_id, club_id):
+        raise HTTPException(
+            status_code=403,
+            detail="Bạn không còn là trọng tài của giải đang diễn ra tại CLB này (giải có thể đã kết thúc). Vui lòng nhập mật khẩu CLB để tiếp tục xem.",
+        )
+    return {
+        "success": True,
+        "viewToken": create_club_view_token(club_id, referee_id=account_id),
+    }
 
 
 @router.post("/{club_id}/join-tokens", response_model=dict, status_code=201)

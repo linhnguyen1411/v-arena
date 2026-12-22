@@ -156,35 +156,85 @@ def _sorted_group_teams(teams: list[TournamentTeam], group_id: int) -> list[Tour
     )
 
 
-def _find_match(
-    matches: list[TournamentMatch],
-    stage: str,
-    team1_id: int,
-    team2_id: int,
+def _slot_match(
+    matches: list[TournamentMatch], stage: str, order_index: int
 ) -> TournamentMatch | None:
-    pair = tuple(sorted((team1_id, team2_id)))
     for match in matches:
-        if match.stage != stage or not match.team1_id or not match.team2_id:
-            continue
-        if tuple(sorted((match.team1_id, match.team2_id))) == pair:
+        if match.stage == stage and match.order_index == order_index:
             return match
     return None
 
 
-def _winner_id(matches: list[TournamentMatch], stage: str, team1_id: int, team2_id: int) -> int | None:
-    match = _find_match(matches, stage, team1_id, team2_id)
-    if match is None or match.status != "completed":
-        return None
-    return match.winner_team_id
+def _clear_slot_match(match: TournamentMatch) -> None:
+    if (
+        match.team1_id is None
+        and match.team2_id is None
+        and match.status == "pending"
+        and match.winner_team_id is None
+    ):
+        return
+    match.team1_id = None
+    match.team2_id = None
+    match.score = "Chưa đấu"
+    match.winner_team_id = None
+    match.status = "pending"
 
 
-def _schedule_bracket_rounds(
+def _ensure_slot_match(
     db: Session,
     tournament_id: int,
-    creator: _MatchCreator,
+    matches: list[TournamentMatch],
+    stage: str,
+    round_name: str,
+    order_index: int,
+    team1_id: int,
+    team2_id: int,
+) -> tuple[TournamentMatch, bool]:
+    existing = _slot_match(matches, stage, order_index)
+    if existing is None:
+        created = TournamentMatch(
+            tournament_id=tournament_id,
+            group_id=None,
+            stage=stage,
+            round_name=round_name,
+            team1_id=team1_id,
+            team2_id=team2_id,
+            score="Chưa đấu",
+            status="pending",
+            scheduled_at="",
+            order_index=order_index,
+        )
+        db.add(created)
+        matches.append(created)
+        return created, True
+
+    if not existing.round_name:
+        existing.round_name = round_name
+    existing.group_id = None
+    teams_changed = existing.team1_id != team1_id or existing.team2_id != team2_id
+    if teams_changed:
+        existing.team1_id = team1_id
+        existing.team2_id = team2_id
+        if (
+            existing.status == "completed"
+            or existing.winner_team_id is not None
+            or existing.score != "Chưa đấu"
+        ):
+            existing.score = "Chưa đấu"
+            existing.winner_team_id = None
+            existing.status = "pending"
+    return existing, False
+
+
+def _sync_bracket(
+    db: Session,
+    tournament_id: int,
+    matches: list[TournamentMatch],
     participants: list[TournamentTeam | None],
     bracket_size: int,
-) -> None:
+) -> int:
+    """Create/update bracket matches slot-by-slot and propagate winners upward."""
+    created_count = 0
     current: list[TournamentTeam | None] = list(participants)
     round_size = bracket_size
     while round_size >= 2:
@@ -194,108 +244,179 @@ def _schedule_bracket_rounds(
         outcomes: list[TournamentTeam | None] = []
         for index in range(0, len(current), 2):
             team1 = current[index]
-            team2 = current[index + 1]
+            team2 = current[index + 1] if index + 1 < len(current) else None
+            order_index = base_order + index // 2
             if team1 is not None and team2 is not None:
                 round_name = label if round_size == 2 else f"{label} {index // 2 + 1}"
-                creator.add(
+                match, was_created = _ensure_slot_match(
                     db,
                     tournament_id,
+                    matches,
                     stage,
                     round_name,
-                    base_order + index // 2,
-                    None,
+                    order_index,
                     team1.id,
                     team2.id,
                 )
+                if was_created:
+                    created_count += 1
                 db.flush()
-                matches = _load_matches(db, tournament_id)
-                winner_id = _winner_id(matches, stage, team1.id, team2.id)
-                outcomes.append(None if winner_id is None else next(
-                    (team for team in (team1, team2) if team.id == winner_id), None
-                ))
-            elif team1 is not None or team2 is not None:
-                outcomes.append(team1 or team2)
+                if match.status == "completed" and match.winner_team_id in (team1.id, team2.id):
+                    outcomes.append(team1 if match.winner_team_id == team1.id else team2)
+                else:
+                    outcomes.append(None)
             else:
-                outcomes.append(None)
+                existing = _slot_match(matches, stage, order_index)
+                if existing is not None:
+                    _clear_slot_match(existing)
+                outcomes.append(team1 or team2)
         current = outcomes
         round_size //= 2
+    return created_count
 
 
-def _schedule_group_stage_knockout(
+def _sync_group_stage_knockout(
     db: Session,
     tournament: Tournament,
     groups: list[TournamentGroup],
     teams: list[TournamentTeam],
     matches: list[TournamentMatch],
-    creator: _MatchCreator,
-) -> str | None:
+) -> tuple[int, str | None]:
     if not groups:
-        return None
+        return 0, None
     if len(groups) not in (1, 2, 4):
-        return "không hỗ trợ"
+        return 0, "không hỗ trợ"
 
     standings = {group.id: _sorted_group_teams(teams, group.id) for group in groups}
     if any(len(rows) < 2 for rows in standings.values()):
-        return "vòng bảng"
-
-    # With a single group of exactly two teams both finalists are already known,
-    # so the final can be created right away instead of waiting for the group game.
-    if len(groups) == 1 and len(standings[groups[0].id]) == 2:
-        table = standings[groups[0].id]
-        _schedule_bracket_rounds(db, tournament.id, creator, [table[0], table[1]], 2)
-        return "knockout"
-
+        return 0, "vòng bảng"
     if any(not _group_is_complete(matches, group.id) for group in groups):
-        return "vòng bảng"
+        return 0, "vòng bảng"
 
     if len(groups) == 1:
         table = standings[groups[0].id]
-        _schedule_bracket_rounds(db, tournament.id, creator, [table[0], table[1]], 2)
-        return "knockout"
+        created = _sync_bracket(db, tournament.id, matches, [table[0], table[1]], 2)
+        return created, "knockout"
 
     if len(groups) == 2:
         group_a, group_b = groups
         table_a = standings[group_a.id]
         table_b = standings[group_b.id]
         participants = [table_a[0], table_b[1], table_b[0], table_a[1]]
-        _schedule_bracket_rounds(db, tournament.id, creator, participants, 4)
-        return "knockout"
+        created = _sync_bracket(db, tournament.id, matches, participants, 4)
+        return created, "knockout"
 
-    if len(groups) == 4:
-        participants: list[TournamentTeam | None] = []
-        for first_group, second_group in ((groups[0], groups[1]), (groups[2], groups[3])):
-            first_table = standings[first_group.id]
-            second_table = standings[second_group.id]
-            participants.append(first_table[0])
-            participants.append(second_table[1])
-            participants.append(second_table[0])
-            participants.append(first_table[1])
-        _schedule_bracket_rounds(db, tournament.id, creator, participants, 8)
-        return "knockout"
-
-    return "không hỗ trợ"
+    participants: list[TournamentTeam | None] = []
+    for first_group, second_group in ((groups[0], groups[1]), (groups[2], groups[3])):
+        first_table = standings[first_group.id]
+        second_table = standings[second_group.id]
+        participants.append(first_table[0])
+        participants.append(second_table[1])
+        participants.append(second_table[0])
+        participants.append(first_table[1])
+    created = _sync_bracket(db, tournament.id, matches, participants, 8)
+    return created, "knockout"
 
 
-def _schedule_knockout(
+def _sync_knockout(
     db: Session,
     tournament: Tournament,
     teams: list[TournamentTeam],
-    creator: _MatchCreator,
-) -> str | None:
+    matches: list[TournamentMatch],
+) -> tuple[int, str | None]:
     ordered = sorted(teams, key=lambda team: team.id)
     count = len(ordered)
     if count < 2:
-        return None
+        return 0, None
     if count > _MAX_KNOCKOUT_TEAMS:
-        return "quá số đội"
+        return 0, "quá số đội"
 
     bracket_size = 2 if count <= 2 else 4 if count <= 4 else 8
     slots: list[TournamentTeam | None] = [
         ordered[seed - 1] if seed <= count else None
         for seed in _BRACKET_SEEDS[bracket_size]
     ]
-    _schedule_bracket_rounds(db, tournament.id, creator, slots, bracket_size)
-    return "knockout"
+    created = _sync_bracket(db, tournament.id, matches, slots, bracket_size)
+    return created, "knockout"
+
+
+def _finalize_tournament_status(
+    tournament: Tournament,
+    teams: list[TournamentTeam],
+    matches: list[TournamentMatch],
+) -> None:
+    finals = sorted(
+        (match for match in matches if match.stage == "final"),
+        key=lambda match: (match.order_index, match.id),
+    )
+    if not finals:
+        return
+    final = finals[0]
+    team_map = {team.id: team for team in teams}
+
+    if (
+        final.status == "completed"
+        and final.winner_team_id
+        and final.team1_id
+        and final.team2_id
+    ):
+        winner = team_map.get(final.winner_team_id)
+        loser_id = final.team2_id if final.winner_team_id == final.team1_id else final.team1_id
+        loser = team_map.get(loser_id)
+        tournament.status = "completed"
+        if winner is not None:
+            tournament.champion_team = winner.name
+        if loser is not None:
+            tournament.runner_up_team = loser.name
+        third_matches = sorted(
+            (match for match in matches if match.stage == "third_place"),
+            key=lambda match: (match.order_index, match.id),
+        )
+        for third_match in third_matches:
+            if third_match.status == "completed" and third_match.winner_team_id:
+                third = team_map.get(third_match.winner_team_id)
+                if third is not None:
+                    tournament.third_place_team = third.name
+                break
+    elif tournament.status == "completed":
+        tournament.status = "ongoing"
+        team_names = {team.name for team in teams}
+        if tournament.champion_team in team_names:
+            tournament.champion_team = "Chờ xác định"
+        if tournament.runner_up_team in team_names:
+            tournament.runner_up_team = "Chờ xác định"
+
+
+def sync_tournament_progress(db: Session, tournament_id: int) -> Tournament | None:
+    """Auto-advance knockout matches from results and update tournament status."""
+    tournament = db.get(Tournament, tournament_id)
+    if tournament is None:
+        return None
+    groups = list(
+        db.scalars(
+            select(TournamentGroup)
+            .where(TournamentGroup.tournament_id == tournament_id)
+            .order_by(TournamentGroup.id)
+        ).all()
+    )
+    teams = list(
+        db.scalars(
+            select(TournamentTeam).where(TournamentTeam.tournament_id == tournament_id)
+        ).all()
+    )
+    eligible_teams = [team for team in teams if not getattr(team, "is_pending", False)]
+    matches = _load_matches(db, tournament_id)
+
+    if tournament.format == "knockout":
+        _sync_knockout(db, tournament, eligible_teams, matches)
+    elif tournament.format == "group_stage_knockout":
+        _sync_group_stage_knockout(db, tournament, groups, eligible_teams, matches)
+
+    db.flush()
+    matches = _load_matches(db, tournament_id)
+    _finalize_tournament_status(tournament, teams, matches)
+    db.flush()
+    return tournament
 
 
 def auto_generate_tournament_matches(db: Session, tournament_id: int) -> ScheduleResult:
@@ -317,23 +438,28 @@ def auto_generate_tournament_matches(db: Session, tournament_id: int) -> Schedul
     )
     eligible_teams = [team for team in teams if not getattr(team, "is_pending", False)]
     pending_count = len(teams) - len(eligible_teams)
-    matches = list(_load_matches(db, tournament_id))
+    matches = _load_matches(db, tournament_id)
     creator = _MatchCreator(matches)
 
     note: str | None = None
+    created_total = 0
     if tournament.format == "knockout":
-        note = _schedule_knockout(db, tournament, eligible_teams, creator)
+        created_total, note = _sync_knockout(db, tournament, eligible_teams, matches)
     else:
         _schedule_group_stage(db, tournament, groups, eligible_teams, creator)
+        db.flush()
+        created_total = creator.created
         if tournament.format == "group_stage_knockout":
-            note = _schedule_group_stage_knockout(
-                db, tournament, groups, eligible_teams, _load_matches(db, tournament_id), creator
+            matches = _load_matches(db, tournament_id)
+            knockout_created, note = _sync_group_stage_knockout(
+                db, tournament, groups, eligible_teams, matches
             )
+            created_total += knockout_created
 
     db.flush()
 
-    if creator.created > 0:
-        message = f"Đã xếp {creator.created} trận đấu mới."
+    if created_total > 0:
+        message = f"Đã xếp {created_total} trận đấu mới."
     else:
         message = "Không có trận mới để xếp."
 
@@ -343,7 +469,7 @@ def auto_generate_tournament_matches(db: Session, tournament_id: int) -> Schedul
         )
 
     if note == "vòng bảng":
-        next_round = "tứ kết" if len(groups) == 4 else "bán kết"
+        next_round = "tứ kết" if len(groups) == 4 else ("bán kết" if len(groups) == 2 else "chung kết")
         message += f" Nhập kết quả vòng bảng để hệ thống xếp {next_round}."
     elif note == "quá số đội":
         message += f" Sơ đồ hiện hỗ trợ tối đa {_MAX_KNOCKOUT_TEAMS} đội."
@@ -352,7 +478,7 @@ def auto_generate_tournament_matches(db: Session, tournament_id: int) -> Schedul
             " Thể thức vòng loại trực tiếp hiện hỗ trợ 1, 2 hoặc 4 bảng; "
             "vui lòng điều chỉnh số bảng nếu muốn tự động xếp vòng loại trực tiếp."
         )
-    elif creator.created == 0 and tournament.format == "knockout":
+    elif created_total == 0 and tournament.format == "knockout":
         message += " Hãy nhập kết quả vòng hiện tại để xếp vòng kế tiếp."
 
-    return ScheduleResult(created=creator.created, message=message)
+    return ScheduleResult(created=created_total, message=message)
