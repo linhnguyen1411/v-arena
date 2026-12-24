@@ -141,7 +141,7 @@ export const TournamentLiveBoard: React.FC<TournamentLiveBoardProps> = ({
                 projection ? 'text-2xl sm:text-4xl' : 'text-sm'
               }`}
             >
-              {teamName(match.team1Id, 'Đội 1')}
+              {teamName(match.team1Id, 'Chờ xác định')}
             </p>
             <div className="text-center px-1">
               <div
@@ -163,7 +163,7 @@ export const TournamentLiveBoard: React.FC<TournamentLiveBoardProps> = ({
                 projection ? 'text-2xl sm:text-4xl' : 'text-sm'
               }`}
             >
-              {teamName(match.team2Id, 'Đội 2')}
+              {teamName(match.team2Id, 'Chờ xác định')}
             </p>
           </div>
           {periods.length > 0 && (
@@ -238,7 +238,7 @@ export const TournamentLiveBoard: React.FC<TournamentLiveBoardProps> = ({
         </span>
         <span className="font-bold text-emerald-400">{match.roundName}</span>
         <span className="font-semibold text-slate-100 break-words">
-          {teamName(match.team1Id, 'Đội 1')} vs {teamName(match.team2Id, 'Đội 2')}
+          {teamName(match.team1Id, 'Chờ xác định')} vs {teamName(match.team2Id, 'Chờ xác định')}
         </span>
       </div>
       <span className="text-slate-400">
@@ -394,11 +394,11 @@ export const TournamentLiveBoard: React.FC<TournamentLiveBoardProps> = ({
                     <span className="truncate">
                       Kết thúc:{' '}
                       <span className="text-slate-200 font-semibold">
-                        {teamName(lastCompleted.team1Id, 'Đội 1')}
+                        {teamName(lastCompleted.team1Id, 'Chờ xác định')}
                       </span>{' '}
                       vs{' '}
                       <span className="text-slate-200 font-semibold">
-                        {teamName(lastCompleted.team2Id, 'Đội 2')}
+                        {teamName(lastCompleted.team2Id, 'Chờ xác định')}
                       </span>
                     </span>
                     <span className="font-mono font-bold text-slate-200 shrink-0">

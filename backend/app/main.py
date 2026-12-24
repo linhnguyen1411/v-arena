@@ -43,6 +43,13 @@ def _run_light_migrations() -> None:
             )
         if "live_rules_json" not in tournament_columns:
             conn.execute(text("ALTER TABLE tournaments ADD COLUMN live_rules_json TEXT"))
+        if "auto_advance_knockout" not in tournament_columns:
+            conn.execute(
+                text(
+                    "ALTER TABLE tournaments ADD COLUMN auto_advance_knockout "
+                    "BOOLEAN NOT NULL DEFAULT 1"
+                )
+            )
 
         tournament_match_columns = {
             column["name"] for column in inspect(conn).get_columns("tournament_matches")

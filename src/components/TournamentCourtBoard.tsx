@@ -376,7 +376,7 @@ export const TournamentCourtBoard: React.FC<TournamentCourtBoardProps> = ({
         </div>
         <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
           <p className="text-right text-sm font-extrabold text-white break-words">
-            {teamName(match.team1Id, 'Đội 1')}
+            {teamName(match.team1Id, 'Chờ xác định')}
           </p>
           <div
             className="px-2 text-center rounded-lg bg-slate-950 border border-rose-500/40 py-1"
@@ -387,7 +387,7 @@ export const TournamentCourtBoard: React.FC<TournamentCourtBoardProps> = ({
             <span className="font-mono font-black text-2xl text-cyan-300">{currentPeriod[1]}</span>
           </div>
           <p className="text-left text-sm font-extrabold text-white break-words">
-            {teamName(match.team2Id, 'Đội 2')}
+            {teamName(match.team2Id, 'Chờ xác định')}
           </p>
         </div>
         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
@@ -593,9 +593,9 @@ export const TournamentCourtBoard: React.FC<TournamentCourtBoardProps> = ({
                         <div>
                           <p className="text-[11px] font-bold text-emerald-400">{nextMatch.roundName}</p>
                           <p className="text-sm font-extrabold text-white break-words mt-0.5">
-                            {teamName(nextMatch.team1Id, 'Đội 1')}{' '}
+                            {teamName(nextMatch.team1Id, 'Chờ xác định')}{' '}
                             <span className="text-slate-500 font-bold">vs</span>{' '}
-                            {teamName(nextMatch.team2Id, 'Đội 2')}
+                            {teamName(nextMatch.team2Id, 'Chờ xác định')}
                           </p>
                         </div>
                         {renderRefereeControl(nextMatch)}
@@ -668,9 +668,9 @@ export const TournamentCourtBoard: React.FC<TournamentCourtBoardProps> = ({
                                 </span>
                               </div>
                               <p className="text-xs font-semibold text-slate-100 break-words">
-                                {teamName(match.team1Id, 'Đội 1')}{' '}
+                                {teamName(match.team1Id, 'Chờ xác định')}{' '}
                                 <span className="text-slate-500">vs</span>{' '}
-                                {teamName(match.team2Id, 'Đội 2')}
+                                {teamName(match.team2Id, 'Chờ xác định')}
                               </p>
                               <div className="flex flex-wrap items-center justify-between gap-2">
                                 <span className="text-[10px] text-slate-500">
@@ -726,11 +726,11 @@ export const TournamentCourtBoard: React.FC<TournamentCourtBoardProps> = ({
                         <span className="truncate">
                           Vừa xong:{' '}
                           <span className="text-slate-200 font-semibold">
-                            {teamName(lastCompleted.team1Id, 'Đội 1')}
+                            {teamName(lastCompleted.team1Id, 'Chờ xác định')}
                           </span>{' '}
                           vs{' '}
                           <span className="text-slate-200 font-semibold">
-                            {teamName(lastCompleted.team2Id, 'Đội 2')}
+                            {teamName(lastCompleted.team2Id, 'Chờ xác định')}
                           </span>
                         </span>
                         <span className="font-mono font-bold text-slate-200 shrink-0">
@@ -809,9 +809,9 @@ export const TournamentCourtBoard: React.FC<TournamentCourtBoardProps> = ({
                           </span>
                         </div>
                         <p className="text-sm font-bold text-white break-words">
-                          {teamName(match.team1Id, 'Đội 1')}{' '}
+                          {teamName(match.team1Id, 'Chờ xác định')}{' '}
                           <span className="text-slate-500 font-bold">vs</span>{' '}
-                          {teamName(match.team2Id, 'Đội 2')}
+                          {teamName(match.team2Id, 'Chờ xác định')}
                         </p>
                         {rowError?.matchId === match.id && (
                           <p className="text-[11px] font-semibold text-rose-400 flex items-start gap-1.5">
@@ -893,7 +893,7 @@ export const TournamentCourtBoard: React.FC<TournamentCourtBoardProps> = ({
                   >
                     {pendingMatches.map((match) => (
                       <option key={match.id} value={match.id}>
-                        {match.roundName} — {teamName(match.team1Id, 'Đội 1')} vs {teamName(match.team2Id, 'Đội 2')}
+                        {match.roundName} — {teamName(match.team1Id, 'Chờ xác định')} vs {teamName(match.team2Id, 'Chờ xác định')}
                         {match.courtName ? ` (${match.courtName})` : ''}
                       </option>
                     ))}

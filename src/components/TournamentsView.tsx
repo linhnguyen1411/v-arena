@@ -26,6 +26,7 @@ import { LiveRulesEditor } from './LiveRulesEditor.tsx';
 import { TournamentRefereePanel } from './TournamentRefereePanel.tsx';
 import { TournamentCourtBoard, CourtAssignmentInput } from './TournamentCourtBoard.tsx';
 import { TournamentLiveBoard } from './TournamentLiveBoard.tsx';
+import { SearchableSelect } from './SearchableSelect.tsx';
 import {
   LiveRulesFormState,
   defaultLiveRulesForSport,
@@ -342,6 +343,7 @@ export const TournamentsView: React.FC = () => {
   const [newTourneyMatchType, setNewTourneyMatchType] = useState<'doubles' | 'singles'>('doubles');
   const [newTourneyPrize, setNewTourneyPrize] = useState('');
   const [newTourneyRules, setNewTourneyRules] = useState('');
+  const [newTourneyAutoAdvance, setNewTourneyAutoAdvance] = useState(true);
   const [newTourneyLiveRules, setNewTourneyLiveRules] = useState<LiveRulesFormState>(() =>
     rulesToForm(defaultLiveRulesForSport('Cầu lông'))
   );
@@ -739,6 +741,35 @@ export const TournamentsView: React.FC = () => {
     };
   }, [activeClub?.id, selectedTourneyId, accessToken]);
 
+  useEffect(() => {
+    if (!activeClub || !selectedTourneyId || !accessToken) return;
+    const tourneyId = selectedTourneyId;
+    const clubId = activeClub.id;
+    const syncLiveList = () => {
+      if (document.visibilityState === 'hidden') return;
+      api
+        .getTournamentLive(tourneyId, accessToken)
+        .then((res) => {
+          if (selectedTourneyIdRef.current !== tourneyId) return;
+          applyTournamentLiveList(res?.liveMatches || []);
+        })
+        .catch((err: any) => {
+          if (err?.status === 401 || err?.status === 403) {
+            handleClubAccessError(clubId, err);
+          }
+        });
+    };
+    const timer = window.setInterval(syncLiveList, 10000);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') syncLiveList();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [activeClub?.id, selectedTourneyId, accessToken]);
+
   const liveStream = useLiveStream({
     url: activeClub ? `/api/clubs/${activeClub.id}/live/stream` : null,
     headers: getAuthHeaders(accessToken),
@@ -924,6 +955,7 @@ export const TournamentsView: React.FC = () => {
         startDate: newTourneyStartDate,
         endDate: newTourneyEndDate,
         groupCount,
+        autoAdvanceKnockout: newTourneyAutoAdvance,
         liveRules: formToApiRules(newTourneyLiveRules, newTourneySport),
         courts: newTourneyCourts.map((court) => ({ name: court.name.trim() })),
       }, getAuthTokenForClub(activeClub.id));
@@ -934,6 +966,7 @@ export const TournamentsView: React.FC = () => {
       setNewTourneyDesc('');
       setNewTourneyPrize('');
       setNewTourneyRules('');
+      setNewTourneyAutoAdvance(true);
       setNewTourneyLiveRules(rulesToForm(defaultLiveRulesForSport('Cầu lông')));
       setNewTourneyCourts([{ name: 'Sân 1' }, { name: 'Sân 2' }]);
       setScheduleMessage(null);
@@ -957,6 +990,7 @@ export const TournamentsView: React.FC = () => {
     setNewTourneyMatchType('doubles');
     setNewTourneyPrize('');
     setNewTourneyRules('');
+    setNewTourneyAutoAdvance(true);
     setNewTourneyLiveRules(rulesToForm(defaultLiveRulesForSport('Cầu lông')));
     setNewTourneyStartDate(
       new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date())
@@ -981,6 +1015,7 @@ export const TournamentsView: React.FC = () => {
     setNewTourneyMatchType(t.matchType || 'doubles');
     setNewTourneyPrize(t.prizePool || '');
     setNewTourneyRules(t.rulesNote || '');
+    setNewTourneyAutoAdvance(t.autoAdvanceKnockout ?? true);
     setNewTourneyLiveRules(
       rulesToForm(t.liveRules || defaultLiveRulesForSport(t.sport || 'Cầu lông'))
     );
@@ -1038,6 +1073,7 @@ export const TournamentsView: React.FC = () => {
         groupCount: newTourneyFormat === 'knockout'
           ? (activeTourneyDetail?.groups.length ?? groupCount)
           : groupCount,
+        autoAdvanceKnockout: newTourneyAutoAdvance,
         liveRules: formToApiRules(newTourneyLiveRules, newTourneySport),
         courts: newTourneyCourts.map((court) => ({
           ...(court.id ? { id: court.id } : {}),
@@ -1988,6 +2024,26 @@ export const TournamentsView: React.FC = () => {
   const pendingTeams = activeTourneyDetail
     ? activeTourneyDetail.teams.filter((team) => team.isPending)
     : [];
+  const tournamentGroupNameById = new Map(
+    (activeTourneyDetail?.groups || []).map((group) => [group.id, group.name])
+  );
+  const buildTeamOptions = (teams: TournamentTeam[]) =>
+    teams.map((team) => ({
+      value: String(team.id),
+      label: team.name,
+      hint: team.groupId ? tournamentGroupNameById.get(team.groupId) || undefined : undefined,
+    }));
+  const newMatchTeamOptions = buildTeamOptions(eligibleTeams);
+  const editMatchTeamOptions = activeTourneyDetail
+    ? buildTeamOptions(
+        activeTourneyDetail.teams.filter(
+          (team) =>
+            !team.isPending ||
+            team.id === editingMatch?.team1Id ||
+            team.id === editingMatch?.team2Id
+        )
+      )
+    : [];
   const recordingTeam1Name = recordingMatch && activeTourneyDetail
     ? activeTourneyDetail.teams.find((t) => t.id === recordingMatch.team1Id)?.name || 'Đội 1'
     : 'Đội 1';
@@ -2230,6 +2286,32 @@ export const TournamentsView: React.FC = () => {
           />
         </div>
       </div>
+
+      {newTourneyFormat === 'group_stage_knockout' && (
+        <label className="flex items-start gap-2.5 rounded-xl border border-slate-800 bg-slate-950/60 p-3.5 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={newTourneyAutoAdvance}
+            onChange={(e) => {
+              setNewTourneyAutoAdvance(e.target.checked);
+              setCreateFormError(null);
+            }}
+            disabled={savingAction !== null}
+            data-testid="tournament-auto-advance-checkbox"
+            className="mt-0.5 w-4 h-4 accent-emerald-500 cursor-pointer"
+          />
+          <span className="space-y-0.5">
+            <span className="block text-xs font-bold text-slate-200">
+              Tự động xếp vòng sau theo quy tắc Nhất bảng gặp Nhì bảng
+            </span>
+            <span className="block text-[11px] text-slate-500">
+              Khi bật, sau khi đủ kết quả vòng bảng hệ thống tự điền đội vào vòng loại trực tiếp
+              (Nhất bảng A gặp Nhì bảng B…) và tự đưa đội thắng lên vòng kế tiếp đến chung kết.
+              Khi tắt, bạn tự xếp cặp từng trận.
+            </span>
+          </span>
+        </label>
+      )}
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <div>
@@ -3413,7 +3495,7 @@ export const TournamentsView: React.FC = () => {
                         Hệ Thống Xếp Trận
                       </h3>
                       <p className="text-xs text-slate-400">
-                        Tự xếp trận theo thể thức, số đội và số bảng: vòng bảng đá vòng tròn, loại trực tiếp ghép cặp theo nhánh và hiển thị ngay trên sơ đồ.
+                        Tự xếp trận theo thể thức, số đội và số bảng: vòng bảng đá vòng tròn, đồng thời tạo sẵn sơ đồ loại trực tiếp đến trận chung kết (đội được điền tự động hoặc xếp tay tùy thiết lập giải).
                       </p>
                       <p className="text-[11px] text-slate-500">
                         Có {eligibleTeams.length} đội hợp lệ để xếp lịch.
@@ -3423,6 +3505,11 @@ export const TournamentsView: React.FC = () => {
                         {activeTourneyDetail.tournament.format === 'group_stage_knockout' &&
                         activeTourneyDetail.groups.length > 0
                           ? ` Vòng loại trực tiếp kế tiếp: ${nextKnockoutLabel}.`
+                          : ''}
+                        {activeTourneyDetail.tournament.format === 'group_stage_knockout'
+                          ? activeTourneyDetail.tournament.autoAdvanceKnockout === false
+                            ? ' Tự động xếp vòng sau: Tắt (xếp cặp thủ công).'
+                            : ' Tự động xếp vòng sau: Bật (Nhất bảng gặp Nhì bảng).'
                           : ''}
                       </p>
                       <button
@@ -3744,11 +3831,11 @@ export const TournamentsView: React.FC = () => {
 
                     <div className="flex items-center justify-between gap-3">
                       <div className="space-y-1 flex-1 min-w-0">
-                        <div className={`font-semibold text-sm truncate ${live ? 'text-white' : (m.winnerTeamId === m.team1Id ? 'text-emerald-400 font-bold' : 'text-slate-200')}`}>
-                          {team1 ? team1.name : 'Đội 1'}
+                        <div className={`font-semibold text-sm truncate ${!team1 ? 'text-slate-500 italic' : live ? 'text-white' : (m.winnerTeamId === m.team1Id ? 'text-emerald-400 font-bold' : 'text-slate-200')}`}>
+                          {team1 ? team1.name : 'Chờ xác định'}
                         </div>
-                        <div className={`font-semibold text-sm truncate ${live ? 'text-white' : (m.winnerTeamId === m.team2Id ? 'text-emerald-400 font-bold' : 'text-slate-200')}`}>
-                          {team2 ? team2.name : 'Đội 2'}
+                        <div className={`font-semibold text-sm truncate ${!team2 ? 'text-slate-500 italic' : live ? 'text-white' : (m.winnerTeamId === m.team2Id ? 'text-emerald-400 font-bold' : 'text-slate-200')}`}>
+                          {team2 ? team2.name : 'Chờ xác định'}
                         </div>
                       </div>
 
@@ -4292,30 +4379,32 @@ export const TournamentsView: React.FC = () => {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="text-xs font-bold text-slate-400 block mb-1">Đội / Cặp 1</label>
-                  <select
+                  <SearchableSelect
                     value={newMatchTeam1Id}
-                    onChange={(e) => setNewMatchTeam1Id(e.target.value)}
-                    className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-white focus:outline-none focus:border-emerald-500"
-                  >
-                    <option value="">-- Chọn đội 1 --</option>
-                    {eligibleTeams.map((t) => (
-                      <option key={t.id} value={t.id}>{t.name}</option>
-                    ))}
-                  </select>
+                    options={newMatchTeamOptions}
+                    onChange={(next) => {
+                      setNewMatchTeam1Id(next);
+                      setMatchFormError(null);
+                    }}
+                    placeholder="-- Chọn đội 1 --"
+                    ariaLabel="Tìm nhanh đội 1"
+                    testId="new-match-team1-search"
+                  />
                 </div>
 
                 <div>
                   <label className="text-xs font-bold text-slate-400 block mb-1">Đội / Cặp 2</label>
-                  <select
+                  <SearchableSelect
                     value={newMatchTeam2Id}
-                    onChange={(e) => setNewMatchTeam2Id(e.target.value)}
-                    className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-white focus:outline-none focus:border-emerald-500"
-                  >
-                    <option value="">-- Chọn đội 2 --</option>
-                    {eligibleTeams.map((t) => (
-                      <option key={t.id} value={t.id}>{t.name}</option>
-                    ))}
-                  </select>
+                    options={newMatchTeamOptions}
+                    onChange={(next) => {
+                      setNewMatchTeam2Id(next);
+                      setMatchFormError(null);
+                    }}
+                    placeholder="-- Chọn đội 2 --"
+                    ariaLabel="Tìm nhanh đội 2"
+                    testId="new-match-team2-search"
+                  />
                 </div>
               </div>
               {pendingTeams.length > 0 && (
@@ -4456,34 +4545,32 @@ export const TournamentsView: React.FC = () => {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="text-xs font-bold text-slate-400 block mb-1">Đội / Cặp 1</label>
-                  <select
+                  <SearchableSelect
                     value={editMatchTeam1Id}
-                    onChange={(e) => { setEditMatchTeam1Id(e.target.value); setEditMatchError(null); }}
-                    className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-white focus:outline-none focus:border-emerald-500"
-                  >
-                    <option value="">-- Chọn đội 1 --</option>
-                    {activeTourneyDetail.teams
-                      .filter((t) => !t.isPending || t.id === editingMatch.team1Id || t.id === editingMatch.team2Id)
-                      .map((t) => (
-                        <option key={t.id} value={t.id}>{t.name}</option>
-                      ))}
-                  </select>
+                    options={editMatchTeamOptions}
+                    onChange={(next) => {
+                      setEditMatchTeam1Id(next);
+                      setEditMatchError(null);
+                    }}
+                    placeholder="-- Chọn đội 1 --"
+                    ariaLabel="Tìm nhanh đội 1"
+                    testId="edit-match-team1-search"
+                  />
                 </div>
 
                 <div>
                   <label className="text-xs font-bold text-slate-400 block mb-1">Đội / Cặp 2</label>
-                  <select
+                  <SearchableSelect
                     value={editMatchTeam2Id}
-                    onChange={(e) => { setEditMatchTeam2Id(e.target.value); setEditMatchError(null); }}
-                    className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-white focus:outline-none focus:border-emerald-500"
-                  >
-                    <option value="">-- Chọn đội 2 --</option>
-                    {activeTourneyDetail.teams
-                      .filter((t) => !t.isPending || t.id === editingMatch.team1Id || t.id === editingMatch.team2Id)
-                      .map((t) => (
-                        <option key={t.id} value={t.id}>{t.name}</option>
-                      ))}
-                  </select>
+                    options={editMatchTeamOptions}
+                    onChange={(next) => {
+                      setEditMatchTeam2Id(next);
+                      setEditMatchError(null);
+                    }}
+                    placeholder="-- Chọn đội 2 --"
+                    ariaLabel="Tìm nhanh đội 2"
+                    testId="edit-match-team2-search"
+                  />
                 </div>
               </div>
 

@@ -746,12 +746,16 @@ class TournamentRulesTests(FixBase):
             "POST", f"/api/tournaments/{tid}/auto-schedule", headers=self.headers
         )
         self.assertEqual(status, 200, body)
-        self.assertEqual(body["created"], 3)
+        self.assertEqual(body["created"], 4)
         self.assertIn("chờ bổ sung", body["message"])
         self.assertIn("bỏ qua 1 đội", body["message"])
 
         status, detail, _ = self.api("GET", f"/api/tournaments/{tid}", headers=self.headers)
         self.assertTrue(all(m["team1Id"] != pending["id"] and m["team2Id"] != pending["id"] for m in detail["matches"]))
+        finals = [m for m in detail["matches"] if m["stage"] == "final"]
+        self.assertEqual(len(finals), 1)
+        self.assertIsNone(finals[0]["team1Id"])
+        self.assertIsNone(finals[0]["team2Id"])
 
     def _import_text(self):
         male_levels = ["A"] * 5 + ["B"] * 9 + ["C"] * 5 + ["D"] * 6
@@ -843,9 +847,20 @@ class TournamentRulesTests(FixBase):
             "POST", f"/api/tournaments/{tid}/auto-schedule", headers=self.headers
         )
         self.assertEqual(status, 200, schedule)
-        self.assertEqual(schedule["created"], 66)
+        self.assertEqual(schedule["created"], 73)
         self.assertIn("tứ kết", schedule["message"])
         self.assertNotIn("bán kết", schedule["message"])
+        status, detail, _ = self.api("GET", f"/api/tournaments/{tid}", headers=self.headers)
+        qf = [m for m in detail["matches"] if m["stage"] == "quarter_final"]
+        sf = [m for m in detail["matches"] if m["stage"] == "semi_final"]
+        finals = [m for m in detail["matches"] if m["stage"] == "final"]
+        self.assertEqual([len(qf), len(sf), len(finals)], [4, 2, 1])
+        self.assertTrue(
+            all(
+                m["team1Id"] is None and m["team2Id"] is None
+                for m in qf + sf + finals
+            )
+        )
 
         # Invalid level/gender rows give clear row-level errors.
         status, bad, _ = self.api(
@@ -1127,6 +1142,125 @@ class TournamentLifecycleFixesTests(FixBase):
         self.assertEqual(updated["prizePool"], "")
         self.assertEqual(updated["rulesNote"], "")
 
+    def test_auto_advance_setting_controls_group_stage_fill_and_preserves_placeholder_schedule(self):
+        tournament = self.create_tournament(
+            self.club_id,
+            self.headers,
+            name="Giải 2 bảng tắt tự động",
+            groupCount=2,
+            autoAdvanceKnockout=False,
+        )
+        self.assertFalse(tournament["autoAdvanceKnockout"])
+        tid = tournament["id"]
+        detail = self._detail(tid)
+        group_a = detail["groups"][0]["id"]
+        group_b = detail["groups"][1]["id"]
+        a1 = self._add_guest_team(tid, group_a, "A1")
+        a2 = self._add_guest_team(tid, group_a, "A2")
+        b1 = self._add_guest_team(tid, group_b, "B1")
+        b2 = self._add_guest_team(tid, group_b, "B2")
+        self._start(tid)
+
+        status, schedule, _ = self.api(
+            "POST", f"/api/tournaments/{tid}/auto-schedule", headers=self.headers
+        )
+        self.assertEqual(status, 200, schedule)
+        self.assertEqual(schedule["created"], 5)
+        self.assertIn("tự xếp cặp", schedule["message"])
+        detail = self._detail(tid)
+        semis = sorted(
+            [m for m in detail["matches"] if m["stage"] == "semi_final"],
+            key=lambda m: m["orderIndex"],
+        )
+        final = next(m for m in detail["matches"] if m["stage"] == "final")
+        self.assertEqual(len(semis), 2)
+        self.assertTrue(all(m["team1Id"] is None and m["team2Id"] is None for m in semis))
+
+        # A scheduled time on a placeholder survives auto-filling later.
+        status, updated_slot, _ = self.api(
+            "PUT",
+            f"/api/tournaments/{tid}/matches/{semis[0]['id']}",
+            body={"scheduledAt": "19:00"},
+            headers=self.headers,
+        )
+        self.assertEqual(status, 200, updated_slot)
+        self.assertEqual(updated_slot["scheduledAt"], "19:00")
+
+        match_a = next(m for m in detail["matches"] if m["groupId"] == group_a)
+        match_b = next(m for m in detail["matches"] if m["groupId"] == group_b)
+        status, body, _ = self._score(tid, match_a["id"], "21-15", a1["id"])
+        self.assertEqual(status, 200, body)
+        status, body, _ = self._score(tid, match_b["id"], "21-11", b1["id"])
+        self.assertEqual(status, 200, body)
+        detail = self._detail(tid)
+        semis = sorted(
+            [m for m in detail["matches"] if m["stage"] == "semi_final"],
+            key=lambda m: m["orderIndex"],
+        )
+        final = next(m for m in detail["matches"] if m["stage"] == "final")
+        self.assertTrue(all(m["team1Id"] is None and m["team2Id"] is None for m in semis))
+        self.assertIsNone(final["team1Id"])
+
+        # Turning the setting back on fills the cross-group semifinal pairings.
+        status, updated, _ = self.api(
+            "PUT",
+            f"/api/tournaments/{tid}",
+            body={"autoAdvanceKnockout": True},
+            headers=self.headers,
+        )
+        self.assertEqual(status, 200, updated)
+        self.assertTrue(updated["autoAdvanceKnockout"])
+        detail = self._detail(tid)
+        semis = sorted(
+            [m for m in detail["matches"] if m["stage"] == "semi_final"],
+            key=lambda m: m["orderIndex"],
+        )
+        self.assertEqual(semis[0]["team1Id"], a1["id"])
+        self.assertEqual(semis[0]["team2Id"], b2["id"])
+        self.assertEqual(semis[1]["team1Id"], b1["id"])
+        self.assertEqual(semis[1]["team2Id"], a2["id"])
+        self.assertEqual(semis[0]["scheduledAt"], "19:00")
+        final = next(m for m in detail["matches"] if m["stage"] == "final")
+        self.assertIsNone(final["team1Id"])
+        self.assertIsNone(final["team2Id"])
+
+    def test_knockout_auto_schedule_creates_bracket_through_final(self):
+        tournament = self.create_tournament(
+            self.club_id,
+            self.headers,
+            name="Giải knockout xếp sẵn chung kết",
+            format="knockout",
+            groupCount=1,
+        )
+        tid = tournament["id"]
+        detail = self._detail(tid)
+        group_id = detail["groups"][0]["id"]
+        for name in ("K1", "K2", "K3", "K4"):
+            self._add_guest_team(tid, group_id, name)
+        self._start(tid)
+        status, schedule, _ = self.api(
+            "POST", f"/api/tournaments/{tid}/auto-schedule", headers=self.headers
+        )
+        self.assertEqual(status, 200, schedule)
+        self.assertEqual(schedule["created"], 3)
+        detail = self._detail(tid)
+        semis = [m for m in detail["matches"] if m["stage"] == "semi_final"]
+        finals = [m for m in detail["matches"] if m["stage"] == "final"]
+        self.assertEqual(len(semis), 2)
+        self.assertEqual(len(finals), 1)
+        self.assertTrue(all(m["team1Id"] is not None and m["team2Id"] is not None for m in semis))
+        self.assertIsNone(finals[0]["team1Id"])
+        self.assertIsNone(finals[0]["team2Id"])
+
+        # Re-running auto-schedule must not duplicate placeholders.
+        status, repeat, _ = self.api(
+            "POST", f"/api/tournaments/{tid}/auto-schedule", headers=self.headers
+        )
+        self.assertEqual(status, 200, repeat)
+        self.assertEqual(repeat["created"], 0)
+        detail = self._detail(tid)
+        self.assertEqual(len(detail["matches"]), 3)
+
     def test_lifecycle_auto_advance_standings_status_and_completed_locks(self):
         tournament = self.create_tournament(
             self.club_id,
@@ -1148,24 +1282,37 @@ class TournamentLifecycleFixesTests(FixBase):
             "POST", f"/api/tournaments/{tid}/auto-schedule", headers=self.headers
         )
         self.assertEqual(status, 200, schedule)
-        self.assertEqual(schedule["created"], 2)
+        self.assertEqual(schedule["created"], 5)
         detail = self._detail(tid)
-        self.assertEqual(len(detail["matches"]), 2)
+        self.assertEqual(len(detail["matches"]), 5)
         match_a = next(m for m in detail["matches"] if m["groupId"] == group_a)
         match_b = next(m for m in detail["matches"] if m["groupId"] == group_b)
+        semis = sorted(
+            [m for m in detail["matches"] if m["stage"] == "semi_final"],
+            key=lambda m: m["orderIndex"],
+        )
+        finals = [m for m in detail["matches"] if m["stage"] == "final"]
+        self.assertEqual(len(semis), 2)
+        self.assertEqual(len(finals), 1)
+        self.assertTrue(all(m["team1Id"] is None and m["team2Id"] is None for m in semis + finals))
 
-        # First group only: no semifinal yet.
+        # First group only: no team is filled into the semifinal placeholders yet.
         status, body, _ = self._score(tid, match_a["id"], "21-15", a1["id"])
         self.assertEqual(status, 200, body)
         detail = self._detail(tid)
-        self.assertEqual(len([m for m in detail["matches"] if m["stage"] == "semi_final"]), 0)
+        semis = sorted(
+            [m for m in detail["matches"] if m["stage"] == "semi_final"],
+            key=lambda m: m["orderIndex"],
+        )
+        self.assertEqual(len(semis), 2)
+        self.assertTrue(all(m["team1Id"] is None and m["team2Id"] is None for m in semis))
         teams = {t["id"]: t for t in detail["teams"]}
         self.assertEqual(teams[a1["id"]]["pointDifference"], 6)
         self.assertEqual(teams[a2["id"]]["pointDifference"], -6)
         self.assertEqual(teams[a1["id"]]["points"], 3)
         self.assertEqual(teams[a2["id"]]["points"], 1)
 
-        # Group B completes -> both semifinals auto-created with cross pairings.
+        # Group B completes -> both semifinal placeholders are filled with cross pairings.
         status, body, _ = self._score(tid, match_b["id"], "21-11", b1["id"])
         self.assertEqual(status, 200, body)
         detail = self._detail(tid)
@@ -1174,7 +1321,10 @@ class TournamentLifecycleFixesTests(FixBase):
             key=lambda m: m["orderIndex"],
         )
         self.assertEqual(len(semis), 2)
-        self.assertEqual(len([m for m in detail["matches"] if m["stage"] == "final"]), 0)
+        finals = [m for m in detail["matches"] if m["stage"] == "final"]
+        self.assertEqual(len(finals), 1)
+        self.assertIsNone(finals[0]["team1Id"])
+        self.assertIsNone(finals[0]["team2Id"])
         self.assertEqual(semis[0]["team1Id"], a1["id"])
         self.assertEqual(semis[0]["team2Id"], b2["id"])
         self.assertEqual(semis[1]["team1Id"], b1["id"])
@@ -1206,7 +1356,10 @@ class TournamentLifecycleFixesTests(FixBase):
         status, body, _ = self._score(tid, semis[0]["id"], "21-10", semis[0]["team1Id"])
         self.assertEqual(status, 200, body)
         detail = self._detail(tid)
-        self.assertEqual(len([m for m in detail["matches"] if m["stage"] == "final"]), 0)
+        finals = [m for m in detail["matches"] if m["stage"] == "final"]
+        self.assertEqual(len(finals), 1)
+        self.assertEqual(finals[0]["team1Id"], a1["id"])
+        self.assertIsNone(finals[0]["team2Id"])
 
         status, body, _ = self._score(tid, semis[1]["id"], "21-12", semis[1]["team1Id"])
         self.assertEqual(status, 200, body)

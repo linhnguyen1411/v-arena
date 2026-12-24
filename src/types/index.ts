@@ -110,6 +110,7 @@ export interface Tournament {
   startDate: string | null;
   endDate: string | null;
   rulesNote: string | null;
+  autoAdvanceKnockout?: boolean;
   liveRules?: LiveRules | null;
   courts?: TournamentCourt[];
   createdAt: string;

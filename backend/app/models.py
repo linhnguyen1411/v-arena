@@ -151,6 +151,7 @@ class Tournament(Base):
     end_date: Mapped[str | None] = mapped_column(String(20))
     rules_note: Mapped[str | None] = mapped_column(Text)
     live_rules_json: Mapped[str | None] = mapped_column(Text)
+    auto_advance_knockout: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
 
 

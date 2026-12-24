@@ -539,6 +539,7 @@ def create_tournament(
         champion_team="Chờ xác định",
         runner_up_team="Chờ xác định",
         third_place_team="Chờ xác định",
+        auto_advance_knockout=bool(payload.auto_advance_knockout),
     )
     db.add(tournament)
     db.flush()
@@ -624,6 +625,12 @@ def update_tournament(
             normalize_tournament_live_rules(data["live_rules"], tournament.sport),
             ensure_ascii=False,
         )
+
+    auto_advance_changed = False
+    if "auto_advance_knockout" in data and data["auto_advance_knockout"] is not None:
+        new_auto_advance = bool(data["auto_advance_knockout"])
+        auto_advance_changed = tournament.auto_advance_knockout != new_auto_advance
+        tournament.auto_advance_knockout = new_auto_advance
 
     if "format" in data:
         fmt = (data["format"] or "").strip()
@@ -782,6 +789,13 @@ def update_tournament(
                 )
         db.flush()
         courts_changed = True
+
+    if (
+        auto_advance_changed
+        and tournament.auto_advance_knockout
+        and tournament.format == "group_stage_knockout"
+    ):
+        sync_tournament_progress(db, tournament_id)
 
     db.commit()
     db.refresh(tournament)

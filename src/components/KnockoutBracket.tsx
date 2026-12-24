@@ -97,6 +97,13 @@ const BracketMatchCard: React.FC<{
 
   const t1Won = Boolean(isCompleted && winnerId && slot.team1Id && winnerId === slot.team1Id);
   const t2Won = Boolean(isCompleted && winnerId && slot.team2Id && winnerId === slot.team2Id);
+  const hasBothTeams = Boolean(slot.team1Id && slot.team2Id);
+  const recordLocked = scoreEntryLocked || (!isCompleted && !hasBothTeams);
+  const recordLockReason = !isCompleted && !hasBothTeams
+    ? 'Trận đấu chưa đủ hai đội để bắt đầu.'
+    : scoreEntryLocked
+      ? scoreLockReason
+      : null;
 
   const borderStyle = isFinal
     ? isCompleted
@@ -219,17 +226,19 @@ const BracketMatchCard: React.FC<{
           <button
             type="button"
             onClick={() => onRecordMatch(match)}
-            disabled={scoreEntryLocked}
-            title={scoreEntryLocked ? scoreLockReason || undefined : undefined}
+            disabled={recordLocked}
+            title={recordLockReason || undefined}
             className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-400 hover:text-emerald-300 disabled:text-slate-500 disabled:cursor-not-allowed disabled:hover:text-slate-500 transition cursor-pointer"
           >
             <Edit3 className="w-3 h-3" />
             <span>
               {isCompleted
                 ? 'Sửa Tỉ Số'
-                : scoreEntryLocked
-                  ? 'Chưa mở tỉ số'
-                  : 'Bắt Đầu Trận'}
+                : !hasBothTeams
+                  ? 'Chờ xác định đội'
+                  : scoreEntryLocked
+                    ? 'Chưa mở tỉ số'
+                    : 'Bắt Đầu Trận'}
             </span>
           </button>
         </div>

@@ -159,6 +159,7 @@ class TournamentOut(ORMModel):
     end_date: str | None = None
     rules_note: str | None = None
     live_rules: dict | None = None
+    auto_advance_knockout: bool = True
     courts: list[TournamentCourtOut] = Field(default_factory=list)
     created_at: datetime
 
@@ -372,6 +373,7 @@ class TournamentCreate(InputModel):
     rules_note: str | None = None
     group_count: int = 2
     live_rules: dict | None = None
+    auto_advance_knockout: bool = True
     courts: list[TournamentCourtInput | str] | None = None
 
 
@@ -387,6 +389,7 @@ class TournamentUpdate(InputModel):
     rules_note: str | None = None
     group_count: int | None = None
     live_rules: dict | None = None
+    auto_advance_knockout: bool | None = None
     courts: list[TournamentCourtInput | str] | None = None
 
 
