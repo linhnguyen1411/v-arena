@@ -54,6 +54,7 @@ interface TournamentCourtBoardProps {
   onEditMatch: (match: TournamentMatch) => void;
   onClearLiveError: (matchId: number) => void;
   onConfigureCourts: () => void;
+  onGoToSchedule?: () => void;
 }
 
 interface AssignTargetState {
@@ -130,6 +131,7 @@ export const TournamentCourtBoard: React.FC<TournamentCourtBoardProps> = ({
   onEditMatch,
   onClearLiveError,
   onConfigureCourts,
+  onGoToSchedule,
 }) => {
   const [assignTarget, setAssignTarget] = useState<AssignTargetState | null>(null);
   const [assignError, setAssignError] = useState<string | null>(null);
@@ -477,6 +479,26 @@ export const TournamentCourtBoard: React.FC<TournamentCourtBoardProps> = ({
           <span className="break-words">{refereeListError}</span>
         </div>
       )}
+      {isClubAdmin && !isTournamentCompleted && matches.length === 0 && (
+        <div
+          className="rounded-xl border border-sky-500/40 bg-sky-500/10 px-4 py-3 text-xs font-semibold text-sky-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2"
+          data-testid="court-board-no-matches"
+        >
+          <span>
+            Giải đấu chưa có trận đấu nào. Tạo lịch thi đấu trước, sau đó quay lại đây để xếp trận vào sân, phân
+            công trọng tài và đặt giờ dự kiến.
+          </span>
+          {onGoToSchedule && (
+            <button
+              type="button"
+              onClick={onGoToSchedule}
+              className="shrink-0 inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-bold text-emerald-300 transition cursor-pointer"
+            >
+              Sang Lịch Thi Đấu
+            </button>
+          )}
+        </div>
+      )}
 
       {courts.length === 0 ? (
         <div
@@ -746,9 +768,11 @@ export const TournamentCourtBoard: React.FC<TournamentCourtBoardProps> = ({
                         type="button"
                         disabled={!canAssignNow}
                         title={
-                          pendingMatches.length === 0
-                            ? 'Không còn trận nào chưa đấu để xếp vào sân.'
-                            : undefined
+                          matches.length === 0
+                            ? 'Giải đấu chưa có trận đấu nào. Vào tab Lịch Thi Đấu để tạo trận trước.'
+                            : pendingMatches.length === 0
+                              ? 'Không còn trận nào chưa đấu để xếp vào sân.'
+                              : undefined
                         }
                         onClick={() => openAssignModal({ courtId: court.id })}
                         data-testid={`court-open-assign-${court.id}`}

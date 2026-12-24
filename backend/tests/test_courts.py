@@ -456,6 +456,114 @@ class LiveCourtTests(LiveBase):
         )
 
 
+class PreStartPreparationTests(LiveBase):
+    def test_future_tournament_allows_prep_and_blocks_play(self):
+        suffix = uuid.uuid4().hex[:6]
+        club, admin = self.make_club(suffix=suffix)
+        tournament = self.make_tournament(
+            club["id"],
+            admin,
+            startDate="2099-01-01",
+            endDate="2099-01-02",
+            courts=[{"name": "Sân Chuẩn Bị"}, {"name": "Sân Dự Phòng"}],
+        )
+        tid = tournament["id"]
+        court_a = tournament["courts"][0]["id"]
+        court_b = tournament["courts"][1]["id"]
+        t1 = self.add_team(tid, admin, "Đội Chuẩn Bị A")
+        t2 = self.add_team(tid, admin, "Đội Chuẩn Bị B")
+        match = self.add_match(
+            tid, admin, t1["id"], t2["id"], stage="group", roundName="Vòng bảng"
+        )
+
+        status, detail, _ = self.api("GET", f"/api/tournaments/{tid}", headers=admin)
+        self.assertEqual(status, 200, detail)
+        self.assertIn(detail["tournament"]["status"], ("scheduled", "draft"))
+
+        # Prep: assign court + expected time before the tournament starts
+        status, moved, _ = self.api(
+            "PUT",
+            f"/api/tournaments/{tid}/matches/{match['id']}",
+            body={"courtId": court_a, "scheduledAt": "08:00"},
+            headers=admin,
+        )
+        self.assertEqual(status, 200, moved)
+        self.assertEqual(moved["courtId"], court_a)
+        self.assertEqual(moved["courtName"], "Sân Chuẩn Bị")
+        self.assertEqual(moved["scheduledAt"], "08:00")
+
+        # Prep: invite + assign referee before the tournament starts
+        status, invite, _ = self.api(
+            "POST", f"/api/tournaments/{tid}/referee-invite", headers=admin
+        )
+        self.assertEqual(status, 200, invite)
+        phone = "09" + str(uuid.uuid4().int)[:8]
+        status, reg, _ = self.api(
+            "POST",
+            "/api/referee/register",
+            body={
+                "fullName": "Trọng Tài Chuẩn Bị",
+                "phone": phone,
+                "password": "Secret123",
+                "inviteToken": invite["token"],
+            },
+        )
+        self.assertEqual(status, 201, reg)
+        referee_id = reg["referee"]["id"]
+        status, assigned, _ = self.api(
+            "PUT",
+            f"/api/tournaments/{tid}/matches/{match['id']}/referee",
+            body={"refereeId": referee_id},
+            headers=admin,
+        )
+        self.assertEqual(status, 200, assigned)
+        self.assertEqual(assigned["refereeId"], referee_id)
+
+        # Prep: reschedule to another court/time before start
+        status, moved2, _ = self.api(
+            "PUT",
+            f"/api/tournaments/{tid}/matches/{match['id']}",
+            body={"courtId": court_b, "scheduledAt": "09:30"},
+            headers=admin,
+        )
+        self.assertEqual(status, 200, moved2)
+        self.assertEqual(moved2["courtName"], "Sân Dự Phòng")
+        self.assertEqual(moved2["scheduledAt"], "09:30")
+
+        # Starting early is refused with guidance that prep is still allowed
+        status, early, _ = self.api(
+            "POST", f"/api/tournaments/{tid}/start", headers=admin
+        )
+        self.assertEqual(status, 400, early)
+        self.assertIn("chưa đến ngày bắt đầu", early["error"])
+        self.assertIn("xếp trận vào sân", early["error"])
+
+        # Play actions stay locked until the tournament is started
+        status, scored, _ = self.api(
+            "PUT",
+            f"/api/tournaments/{tid}/matches/{match['id']}",
+            body={"score": "21-15, 21-18"},
+            headers=admin,
+        )
+        self.assertEqual(status, 400, scored)
+        self.assertIn("chưa bắt đầu", scored["error"])
+        status, reset, _ = self.api(
+            "DELETE",
+            f"/api/tournaments/{tid}/matches/{match['id']}/result",
+            headers=admin,
+        )
+        self.assertEqual(status, 400, reset)
+        self.assertIn("chưa bắt đầu", reset["error"])
+        status, live, _ = self.api(
+            "POST",
+            f"/api/clubs/{club['id']}/live",
+            body={"kind": "tournament", "tournamentMatchId": match["id"]},
+            headers=admin,
+        )
+        self.assertEqual(status, 400, live)
+        self.assertIn("chưa bắt đầu", live["error"])
+
+
 if __name__ == "__main__":
     import unittest
 

@@ -924,7 +924,8 @@ def start_tournament(
             status_code=400,
             detail=(
                 f"Giải đấu chưa đến ngày bắt đầu ({start.strftime('%d/%m/%Y')}). "
-                "Không thể chuyển sang trạng thái Đang diễn ra."
+                "Không thể chuyển sang trạng thái Đang diễn ra. "
+                "Admin vẫn có thể xếp trận vào sân, phân công trọng tài và đặt giờ dự kiến trước khi giải bắt đầu."
             ),
         )
     tournament.status = "ongoing"

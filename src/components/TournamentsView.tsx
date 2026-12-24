@@ -675,6 +675,13 @@ export const TournamentsView: React.FC = () => {
   const isTournamentStarted = tournamentStatus === 'ongoing' || tournamentStatus === 'completed';
   const isTournamentScheduled = tournamentStatus === 'scheduled' || tournamentStatus === 'draft';
   const isTournamentCompleted = tournamentStatus === 'completed';
+  const todayVn = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date());
+  const tourneyStartIso =
+    /^(\d{4}-\d{2}-\d{2})/.exec((activeTourneyDetail?.tournament.startDate || '').trim())?.[1] || '';
+  const isTourneyStartInFuture = Boolean(tourneyStartIso && tourneyStartIso > todayVn);
+  const startTournamentBlockedReason = isTourneyStartInFuture
+    ? `Giải đấu chưa đến ngày bắt đầu (${formatDateVn(tourneyStartIso)}). Bạn vẫn có thể xếp trận vào sân, phân công trọng tài và đặt giờ dự kiến.`
+    : null;
 
   useEffect(() => {
     api
@@ -1249,6 +1256,11 @@ export const TournamentsView: React.FC = () => {
     if (!selectedTourneyId || !activeClub || startingTournament) return;
     if (!isClubAdmin) {
       showToast('error', 'Chỉ Admin CLB mới có quyền bắt đầu giải. Vui lòng đăng nhập Admin!');
+      return;
+    }
+    if (startTournamentBlockedReason) {
+      setStartError(startTournamentBlockedReason);
+      showToast('error', startTournamentBlockedReason);
       return;
     }
     setStartError(null);
@@ -2620,8 +2632,11 @@ export const TournamentsView: React.FC = () => {
                 )}
                 {activeTourneyDetail.tournament.status === 'scheduled' && (
                   <p className="text-[11px] text-amber-300/90">
-                    Giải chưa bắt đầu. Trạng thái sẽ tự chuyển sang Đang diễn ra khi đến ngày bắt đầu và Admin bấm
-                    &quot;Bắt đầu giải&quot;.
+                    Giải chưa bắt đầu. Trạng thái sẽ tự chuyển sang Đang diễn ra khi Admin bấm
+                    &quot;Bắt Đầu Giải&quot;
+                    {isTourneyStartInFuture ? ` (từ ngày ${formatDateVn(tourneyStartIso)})` : ''}. Trong lúc chờ,
+                    Admin vẫn có thể xếp trận vào sân, phân công trọng tài và đặt giờ dự kiến; nút bắt đầu trận sẽ
+                    khả dụng sau khi giải bắt đầu.
                   </p>
                 )}
                 {startError && (
@@ -2639,8 +2654,9 @@ export const TournamentsView: React.FC = () => {
                     <button
                       type="button"
                       onClick={handleStartTournament}
-                      disabled={startingTournament}
-                      className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold shadow-md shadow-emerald-600/20 transition cursor-pointer"
+                      disabled={startingTournament || Boolean(startTournamentBlockedReason)}
+                      title={startTournamentBlockedReason || undefined}
+                      className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold shadow-md shadow-emerald-600/20 transition cursor-pointer"
                     >
                       {startingTournament ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -3463,6 +3479,7 @@ export const TournamentsView: React.FC = () => {
               onEditMatch={openEditMatchModal}
               onClearLiveError={clearLiveErrorForMatch}
               onConfigureCourts={openEditTournament}
+              onGoToSchedule={() => setActiveTab('schedule')}
             />
           )}
 
@@ -3742,7 +3759,8 @@ export const TournamentsView: React.FC = () => {
 
             {isTournamentScheduled && (
               <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs font-semibold text-amber-300">
-                Giải đấu chưa bắt đầu. Vui lòng bấm &apos;Bắt Đầu Giải&apos; trước khi nhập kết quả.
+                Giải đấu chưa bắt đầu. Admin vẫn có thể xếp trận vào sân, phân công trọng tài và đặt giờ dự kiến;
+                nhập kết quả và nút bắt đầu trận sẽ khả dụng sau khi bấm &apos;Bắt Đầu Giải&apos;.
               </div>
             )}
             {isTournamentCompleted && (
@@ -4078,7 +4096,8 @@ export const TournamentsView: React.FC = () => {
               )}
               {isTournamentScheduled && (
                 <p className="text-[11px] text-amber-300">
-                  Giải đấu chưa bắt đầu. Vui lòng bấm &apos;Bắt Đầu Giải&apos; trước khi nhập kết quả.
+                  Giải đấu chưa bắt đầu. Vui lòng bấm &apos;Bắt Đầu Giải&apos; trước khi nhập kết quả. Việc xếp
+                  trận vào sân, phân công trọng tài và đặt giờ dự kiến vẫn thực hiện được trước khi giải bắt đầu.
                 </p>
               )}
               {recordingMatch.status === 'completed' && (

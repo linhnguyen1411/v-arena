@@ -656,7 +656,8 @@ export const KnockoutBracket: React.FC<KnockoutBracketProps> = ({
           </div>
           {isTournamentScheduled && (
             <p className="text-[11px] text-amber-300/90">
-              Giải đấu chưa bắt đầu. Vui lòng bấm &quot;Bắt Đầu Giải&quot; trước khi bắt đầu trận.
+              Giải đấu chưa bắt đầu. Admin vẫn có thể xếp trận vào sân, phân công trọng tài và đặt giờ dự kiến;
+              nhập kết quả và nút bắt đầu trận sẽ khả dụng sau khi bấm &quot;Bắt Đầu Giải&quot;.
             </p>
           )}
           {isTournamentCompleted && (
