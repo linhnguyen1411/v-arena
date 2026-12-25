@@ -25,6 +25,7 @@ import { getRefereeSession } from '../utils/refereeSession.ts';
 import { sortGroupStandings } from '../utils/standings.ts';
 import { compressTournamentBackground } from '../utils/imageUpload.ts';
 import { KnockoutBracket, KnockoutMatchDraft } from './KnockoutBracket.tsx';
+import { TournamentBackgroundImage } from './TournamentBackgroundImage.tsx';
 import { DateInputVn } from './DateInputVn.tsx';
 import { LiveRulesEditor } from './LiveRulesEditor.tsx';
 import { TournamentRefereePanel } from './TournamentRefereePanel.tsx';
@@ -3458,15 +3459,11 @@ export const TournamentsView: React.FC = () => {
         </div>
         {newTourneyBackground && (
           <div
-            className="relative overflow-hidden rounded-lg border border-slate-800 aspect-[21/7] bg-slate-900"
+            className="relative overflow-hidden rounded-lg border border-slate-800 aspect-[21/7] bg-slate-950"
             data-testid="tournament-background-preview"
           >
-            <img
-              src={newTourneyBackground}
-              alt="Xem trước ảnh nền giải đấu"
-              className="w-full h-full object-cover"
-            />
-            <div className="absolute inset-0 bg-gradient-to-r from-slate-950/70 via-slate-950/20 to-transparent" />
+            <TournamentBackgroundImage src={newTourneyBackground} testId="tournament-background-preview-img" />
+            <div className="absolute inset-0 bg-gradient-to-r from-slate-950/50 via-transparent to-transparent" />
             <span className="absolute left-3 bottom-2.5 text-[11px] font-bold text-white/90 bg-slate-950/60 px-2 py-1 rounded-md border border-white/10">
               Xem trước ảnh nền
             </span>
@@ -4204,20 +4201,21 @@ export const TournamentsView: React.FC = () => {
         <div className="space-y-8">
           
           {/* Tournament Overview Card & Podium Banner */}
-          <div className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-amber-950/40 via-slate-900 to-emerald-950/40 border border-amber-500/30 p-5 sm:p-8">
+          <div
+            className={`relative overflow-hidden rounded-2xl bg-gradient-to-r from-amber-950/40 via-slate-900 to-emerald-950/40 border border-amber-500/30 p-5 sm:p-8 ${
+              activeTourneyDetail.tournament.backgroundUrl ? 'min-h-[230px] sm:min-h-[280px] flex items-center' : ''
+            }`}
+          >
             {activeTourneyDetail.tournament.backgroundUrl && (
               <>
-                <img
+                <TournamentBackgroundImage
                   src={activeTourneyDetail.tournament.backgroundUrl}
-                  alt=""
-                  aria-hidden="true"
-                  data-testid="tournament-background"
-                  className="absolute inset-0 w-full h-full object-cover"
+                  testId="tournament-background"
                 />
-                <div className="absolute inset-0 bg-gradient-to-r from-slate-950/95 via-slate-950/80 to-slate-950/55" />
+                <div className="absolute inset-0 bg-gradient-to-r from-slate-950/95 via-slate-950/80 to-slate-950/50" />
               </>
             )}
-            <div className="relative flex flex-col lg:flex-row items-start lg:items-center justify-between gap-5">
+            <div className="relative flex flex-col lg:flex-row items-start lg:items-center justify-between gap-5 w-full">
               <div className="space-y-2 min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="text-xs px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-bold border border-emerald-500/30">

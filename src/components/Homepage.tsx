@@ -4,6 +4,7 @@ import { useAuth } from '../context/AuthContext.tsx';
 import { api } from '../services/api.ts';
 import { Club, PublicStats, PublicUpcomingTournament } from '../types/index.ts';
 import { BrandLogo } from './BrandLogo.tsx';
+import { TournamentBackgroundImage } from './TournamentBackgroundImage.tsx';
 import { Footer } from './Footer.tsx';
 import { AffiliateSlot } from './AffiliateSlot.tsx';
 import { SITE } from '../config/site.ts';
@@ -572,12 +573,9 @@ export const Homepage: React.FC<HomepageProps> = ({ onOpenNewClubModal }) => {
                     >
                       <div className="relative h-36 sm:h-40 overflow-hidden bg-gradient-to-br from-amber-950/70 via-slate-900 to-emerald-950/60">
                         {item.backgroundUrl ? (
-                          <img
+                          <TournamentBackgroundImage
                             src={item.backgroundUrl}
-                            alt=""
-                            aria-hidden="true"
-                            data-testid={`home-upcoming-background-${item.id}`}
-                            className="absolute inset-0 w-full h-full object-cover"
+                            testId={`home-upcoming-background-${item.id}`}
                           />
                         ) : (
                           <Trophy className="absolute right-4 bottom-3 w-12 h-12 text-amber-400/25" />
