@@ -10,7 +10,9 @@ import { formatStateScore } from '../utils/liveRules.ts';
 import {
   AlertCircle,
   Calendar,
+  ChevronDown,
   ChevronRight,
+  ChevronUp,
   Clock,
   Edit3,
   ExternalLink,
@@ -29,6 +31,8 @@ export interface CourtAssignmentInput {
   scheduledAt: string;
   refereeId: number | null;
 }
+
+const COURT_PENDING_PREVIEW_LIMIT = 4;
 
 interface TournamentCourtBoardProps {
   clubId: number;
@@ -139,6 +143,7 @@ export const TournamentCourtBoard: React.FC<TournamentCourtBoardProps> = ({
   const [assignError, setAssignError] = useState<string | null>(null);
   const [assigning, setAssigning] = useState(false);
   const [rowError, setRowError] = useState<{ matchId: number; message: string } | null>(null);
+  const [expandedPendingCourts, setExpandedPendingCourts] = useState<Record<number, boolean>>({});
 
   const teamName = (teamId: number | null, fallback: string): string => {
     if (!teamId) return fallback;
@@ -555,6 +560,13 @@ export const TournamentCourtBoard: React.FC<TournamentCourtBoardProps> = ({
               const otherPending = pending.filter(
                 (match) => match.id !== liveMatch?.id && match.id !== nextMatch?.id
               );
+              const pendingOverflow = otherPending.length > COURT_PENDING_PREVIEW_LIMIT;
+              const pendingExpanded = Boolean(expandedPendingCourts[court.id]);
+              const visibleOtherPending =
+                pendingOverflow && !pendingExpanded
+                  ? otherPending.slice(0, COURT_PENDING_PREVIEW_LIMIT)
+                  : otherPending;
+              const hiddenPendingCount = otherPending.length - visibleOtherPending.length;
               const completed = courtMatches
                 .filter((match) => match.status === 'completed')
                 .sort((a, b) => b.orderIndex - a.orderIndex || b.id - a.id);
@@ -692,10 +704,10 @@ export const TournamentCourtBoard: React.FC<TournamentCourtBoardProps> = ({
                     {otherPending.length > 0 && (
                       <div className="space-y-1.5">
                         <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                          Trận chờ khác trên sân
+                          Trận chờ khác trên sân ({otherPending.length})
                         </p>
                         <ul className="space-y-1.5">
-                          {otherPending.map((match) => (
+                          {visibleOtherPending.map((match) => (
                             <li
                               key={match.id}
                               data-testid={`court-pending-row-${match.id}`}
@@ -755,6 +767,29 @@ export const TournamentCourtBoard: React.FC<TournamentCourtBoardProps> = ({
                             </li>
                           ))}
                         </ul>
+                        {pendingOverflow && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedPendingCourts((prev) => ({
+                                ...prev,
+                                [court.id]: !prev[court.id],
+                              }))
+                            }
+                            aria-expanded={pendingExpanded}
+                            data-testid={`court-pending-toggle-${court.id}`}
+                            className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 border border-slate-700 text-[11px] font-bold text-slate-200 transition cursor-pointer"
+                          >
+                            {pendingExpanded ? (
+                              <ChevronUp className="w-3.5 h-3.5" />
+                            ) : (
+                              <ChevronDown className="w-3.5 h-3.5" />
+                            )}
+                            <span>
+                              {pendingExpanded ? 'Thu gọn' : `Xem thêm ${hiddenPendingCount} trận`}
+                            </span>
+                          </button>
+                        )}
                       </div>
                     )}
 
