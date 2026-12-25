@@ -1,3 +1,5 @@
+import base64
+import binascii
 import json
 import re
 from datetime import date
@@ -62,6 +64,10 @@ _TOURNAMENT_FORMATS = {"group_stage_knockout", "round_robin", "knockout"}
 _TOURNAMENT_MATCH_TYPES = {"doubles", "singles"}
 _MATCH_STAGES = {"group", "quarter_final", "semi_final", "final", "third_place"}
 MAX_TOURNAMENT_COURTS = 20
+MAX_BACKGROUND_DATA_URL_CHARS = 2_000_000
+_BACKGROUND_DATA_URL_PATTERN = re.compile(
+    r"^data:image/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=\s]+)$"
+)
 MATCH_CONFLICT_WINDOW_MINUTES = 10
 _TIME_ONLY_PATTERN = re.compile(r"^(\d{1,2}):(\d{2})$")
 _LEADING_TIME_PATTERN = re.compile(r"^(\d{1,2}):(\d{2})(?=$|\s|[^\d])")
@@ -108,6 +114,40 @@ def _parse_iso_date(value: str | None) -> date | None:
         return date.fromisoformat(str(value).strip())
     except ValueError:
         return None
+
+
+def _normalize_tournament_background(value: str | None) -> str | None:
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    if len(raw) > MAX_BACKGROUND_DATA_URL_CHARS:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Ảnh nền giải đấu quá lớn. Vui lòng chọn ảnh nhỏ hơn "
+                "(tối đa khoảng 1,5 MB sau khi nén)."
+            ),
+        )
+    match = _BACKGROUND_DATA_URL_PATTERN.match(raw)
+    if not match:
+        raise HTTPException(
+            status_code=400,
+            detail="Ảnh nền giải đấu không hợp lệ. Chỉ hỗ trợ ảnh JPEG, PNG hoặc WebP.",
+        )
+    compact = re.sub(r"\s+", "", match.group(2))
+    try:
+        decoded = base64.b64decode(compact, validate=True)
+    except (binascii.Error, ValueError):
+        raise HTTPException(
+            status_code=400,
+            detail="Dữ liệu ảnh nền giải đấu bị lỗi. Vui lòng chọn ảnh khác.",
+        )
+    if not decoded:
+        raise HTTPException(
+            status_code=400,
+            detail="Dữ liệu ảnh nền giải đấu bị lỗi. Vui lòng chọn ảnh khác.",
+        )
+    return f"data:image/{match.group(1)};base64,{compact}"
 
 
 def _effective_status(tournament: Tournament) -> str:
@@ -895,6 +935,7 @@ def create_tournament(
         raise HTTPException(status_code=400, detail="Tên giải đấu là bắt buộc")
     group_count = _validate_group_count(payload.group_count)
     court_inputs = _parse_court_inputs(payload.courts)
+    background_url = _normalize_tournament_background(payload.background_url)
     sport = (payload.sport or "Cầu lông").strip() or "Cầu lông"
 
     today = vietnam_today()
@@ -955,6 +996,7 @@ def create_tournament(
         end_date=end_date,
         rules_note=(payload.rules_note or "").strip(),
         live_rules_json=first_category["live_rules_json"],
+        background_url=background_url,
         champion_team="Chờ xác định",
         runner_up_team="Chờ xác định",
         third_place_team="Chờ xác định",
@@ -1035,7 +1077,7 @@ def update_tournament(
     default_category_id = default_category.id if default_category is not None else None
 
     if is_completed:
-        allowed_fields = {"name", "description", "rules_note", "prize_pool"}
+        allowed_fields = {"name", "description", "rules_note", "prize_pool", "background_url"}
         locked_changes: list[str] = []
         for key in list(data.keys()):
             if key in allowed_fields:
@@ -1100,6 +1142,13 @@ def update_tournament(
                 except HTTPException:
                     incoming = None
                 unchanged = incoming == existing_names
+            elif key == "background_url":
+                try:
+                    unchanged = _normalize_tournament_background(value) == (
+                        tournament.background_url or None
+                    )
+                except HTTPException:
+                    unchanged = False
             if unchanged:
                 data.pop(key, None)
             else:
@@ -1205,6 +1254,9 @@ def update_tournament(
     for field in ("description", "prize_pool", "rules_note"):
         if field in data:
             setattr(tournament, field, (data[field] or "").strip())
+
+    if "background_url" in data:
+        tournament.background_url = _normalize_tournament_background(data["background_url"])
 
     if "start_date" in data:
         start_raw = (data["start_date"] or "").strip()

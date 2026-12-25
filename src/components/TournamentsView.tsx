@@ -23,6 +23,7 @@ import { api, getApiErrorMessage, getAuthHeaders } from '../services/api.ts';
 import { useLiveStream } from '../hooks/useLiveStream.ts';
 import { getRefereeSession } from '../utils/refereeSession.ts';
 import { sortGroupStandings } from '../utils/standings.ts';
+import { compressTournamentBackground } from '../utils/imageUpload.ts';
 import { KnockoutBracket, KnockoutMatchDraft } from './KnockoutBracket.tsx';
 import { DateInputVn } from './DateInputVn.tsx';
 import { LiveRulesEditor } from './LiveRulesEditor.tsx';
@@ -45,7 +46,7 @@ import {
   Trophy, Medal, Plus, Calendar, Award, Sparkles, 
   Users, CheckCircle2, ChevronRight, Edit3, Flame, X, Eye, Loader2, AlertCircle,
   Upload, FileSpreadsheet, Play, Shuffle, Trash2, RotateCcw, Radio, ExternalLink, ShieldCheck,
-  MapPin, Clock, MonitorPlay, Download,
+  MapPin, Clock, MonitorPlay, Download, ImagePlus,
 } from 'lucide-react';
 
 type SavingAction =
@@ -681,6 +682,9 @@ export const TournamentsView: React.FC = () => {
   const [newTourneyMatchType, setNewTourneyMatchType] = useState<'doubles' | 'singles'>('doubles');
   const [newTourneyPrize, setNewTourneyPrize] = useState('');
   const [newTourneyRules, setNewTourneyRules] = useState('');
+  const [newTourneyBackground, setNewTourneyBackground] = useState('');
+  const [newTourneyBackgroundBusy, setNewTourneyBackgroundBusy] = useState(false);
+  const [newTourneyBackgroundError, setNewTourneyBackgroundError] = useState<string | null>(null);
   const [newTourneyAutoAdvance, setNewTourneyAutoAdvance] = useState(true);
   const [newTourneyThirdPlace, setNewTourneyThirdPlace] = useState(false);
   const [newCategoryName, setNewCategoryName] = useState('');
@@ -774,6 +778,32 @@ export const TournamentsView: React.FC = () => {
   const liveStreamSnapshotRef = useRef<number | null>(null);
   const selectedTourneyIdRef = useRef<number | null>(null);
   selectedTourneyIdRef.current = selectedTourneyId;
+  const autoRefreshBlockedRef = useRef(false);
+  autoRefreshBlockedRef.current = Boolean(
+    showCreateModal ||
+    showAddMatchModal ||
+    showPodiumModal ||
+    categoryFormOpen ||
+    deleteConfirm ||
+    categoryDeleteConfirm ||
+    teamDeleteConfirm ||
+    editingCategory ||
+    editingTeam ||
+    editingMatch ||
+    recordingMatch ||
+    isEditingTournament ||
+    importPreview ||
+    previewingImport ||
+    savingImport ||
+    savingAction ||
+    scheduling ||
+    categorySaving ||
+    startingTournament ||
+    startingLiveMatchId !== null ||
+    savingCourtMatchId !== null ||
+    assigningRefereeMatchId !== null
+  );
+  const autoRefreshInFlightRef = useRef(false);
 
   const clearLiveErrorForMatch = (matchId: number) => {
     setLiveActionError((prev) => (prev && prev.matchId === matchId ? null : prev));
@@ -1338,6 +1368,48 @@ export const TournamentsView: React.FC = () => {
     }
   };
 
+  useEffect(() => {
+    if (!activeClub || !selectedTourneyId) return;
+    const tourneyId = selectedTourneyId;
+    const clubId = activeClub.id;
+    let cancelled = false;
+    const refreshQuietly = async () => {
+      if (document.visibilityState === 'hidden') return;
+      if (autoRefreshBlockedRef.current || autoRefreshInFlightRef.current) return;
+      if (selectedTourneyIdRef.current !== tourneyId) return;
+      autoRefreshInFlightRef.current = true;
+      try {
+        const [detail, list] = await Promise.all([
+          api.getTournamentDetail(tourneyId, accessToken),
+          api.getTournaments(clubId, accessToken),
+        ]);
+        if (cancelled || selectedTourneyIdRef.current !== tourneyId) return;
+        setActiveTourneyDetail(detail);
+        setTournaments(list);
+      } catch (err: any) {
+        if (err?.status === 401 || err?.status === 403) {
+          handleClubAccessError(clubId, err);
+        }
+      } finally {
+        autoRefreshInFlightRef.current = false;
+      }
+    };
+    const timer = window.setInterval(() => {
+      void refreshQuietly();
+    }, 10000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void refreshQuietly();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onVisible);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onVisible);
+    };
+  }, [activeClub?.id, activeClub?.isPublic, selectedTourneyId, accessToken]);
+
   const loadTournaments = async (clubId: number, options?: { preferTournamentId?: number | null }) => {
     try {
       setLoading(true);
@@ -1382,6 +1454,26 @@ export const TournamentsView: React.FC = () => {
       setLoadError(getApiErrorMessage(err, 'Không thể tải danh sách giải đấu, vui lòng thử lại.'));
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleTournamentBackgroundChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const input = e.target;
+    const file = input.files?.[0];
+    if (!file) return;
+    setNewTourneyBackgroundError(null);
+    setNewTourneyBackgroundBusy(true);
+    try {
+      const compressed = await compressTournamentBackground(file);
+      setNewTourneyBackground(compressed);
+      setCreateFormError(null);
+    } catch (err: any) {
+      setNewTourneyBackgroundError(
+        err?.message || 'Không thể xử lý ảnh nền. Vui lòng chọn ảnh khác.'
+      );
+    } finally {
+      setNewTourneyBackgroundBusy(false);
+      input.value = '';
     }
   };
 
@@ -1430,6 +1522,7 @@ export const TournamentsView: React.FC = () => {
         matchType: newTourneyMatchType,
         prizePool: newTourneyPrize,
         rulesNote: newTourneyRules,
+        backgroundUrl: newTourneyBackground || null,
         startDate: newTourneyStartDate,
         endDate: newTourneyEndDate,
         groupCount,
@@ -1467,6 +1560,8 @@ export const TournamentsView: React.FC = () => {
       setNewTourneyDesc('');
       setNewTourneyPrize('');
       setNewTourneyRules('');
+      setNewTourneyBackground('');
+      setNewTourneyBackgroundError(null);
       setNewTourneyAutoAdvance(true);
       setNewTourneyThirdPlace(false);
       setNewCategoryName('');
@@ -1496,6 +1591,9 @@ export const TournamentsView: React.FC = () => {
     setNewTourneyMatchType('doubles');
     setNewTourneyPrize('');
     setNewTourneyRules('');
+    setNewTourneyBackground('');
+    setNewTourneyBackgroundBusy(false);
+    setNewTourneyBackgroundError(null);
     setNewTourneyAutoAdvance(true);
     setNewTourneyThirdPlace(false);
     setNewCategoryName('');
@@ -1532,6 +1630,9 @@ export const TournamentsView: React.FC = () => {
     setNewTourneyMatchType(primary?.matchType || t.matchType || 'doubles');
     setNewTourneyPrize(t.prizePool || '');
     setNewTourneyRules(t.rulesNote || '');
+    setNewTourneyBackground(t.backgroundUrl || '');
+    setNewTourneyBackgroundBusy(false);
+    setNewTourneyBackgroundError(null);
     setNewTourneyAutoAdvance(primary?.autoAdvanceKnockout ?? t.autoAdvanceKnockout ?? true);
     setNewTourneyThirdPlace(primary?.hasThirdPlaceMatch ?? t.hasThirdPlaceMatch ?? false);
     setNewCategoryName(categories.length > 1 && primary ? primary.name || '' : '');
@@ -1586,6 +1687,7 @@ export const TournamentsView: React.FC = () => {
           description: newTourneyDesc,
           rulesNote: newTourneyRules,
           prizePool: newTourneyPrize,
+          backgroundUrl: newTourneyBackground || null,
         }, token);
         setIsEditingTournament(false);
         await refreshTournamentState(selectedTourneyId, activeClub.id);
@@ -1656,6 +1758,7 @@ export const TournamentsView: React.FC = () => {
         matchType: newTourneyMatchType,
         prizePool: newTourneyPrize,
         rulesNote: newTourneyRules,
+        backgroundUrl: newTourneyBackground || null,
         startDate: newTourneyStartDate,
         endDate: newTourneyEndDate,
         autoAdvanceKnockout: newTourneyAutoAdvance,
@@ -3307,6 +3410,76 @@ export const TournamentsView: React.FC = () => {
         />
       </div>
 
+      <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3.5 space-y-2.5">
+        <div className="flex flex-wrap items-start justify-between gap-2.5">
+          <div className="min-w-0">
+            <label className="text-xs font-bold text-slate-300 block">Ảnh Nền Giải Đấu (tùy chọn)</label>
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              Làm nền thẻ giải đấu và thẻ giải sắp diễn ra trên trang chủ. Hỗ trợ JPG, PNG, WebP — ảnh được tự động nén.
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <label
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-100 cursor-pointer ${
+                newTourneyBackgroundBusy ? 'opacity-60 pointer-events-none' : ''
+              }`}
+            >
+              {newTourneyBackgroundBusy ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <ImagePlus className="w-3.5 h-3.5" />
+              )}
+              {newTourneyBackground ? 'Đổi Ảnh' : 'Chọn Ảnh'}
+              <input
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                onChange={handleTournamentBackgroundChange}
+                disabled={newTourneyBackgroundBusy}
+                data-testid="tournament-background-input"
+                className="sr-only"
+              />
+            </label>
+            {newTourneyBackground && (
+              <button
+                type="button"
+                onClick={() => {
+                  setNewTourneyBackground('');
+                  setNewTourneyBackgroundError(null);
+                }}
+                disabled={newTourneyBackgroundBusy}
+                data-testid="tournament-background-remove"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-xs font-bold text-rose-300 cursor-pointer disabled:opacity-50"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Xóa Ảnh
+              </button>
+            )}
+          </div>
+        </div>
+        {newTourneyBackground && (
+          <div
+            className="relative overflow-hidden rounded-lg border border-slate-800 aspect-[21/7] bg-slate-900"
+            data-testid="tournament-background-preview"
+          >
+            <img
+              src={newTourneyBackground}
+              alt="Xem trước ảnh nền giải đấu"
+              className="w-full h-full object-cover"
+            />
+            <div className="absolute inset-0 bg-gradient-to-r from-slate-950/70 via-slate-950/20 to-transparent" />
+            <span className="absolute left-3 bottom-2.5 text-[11px] font-bold text-white/90 bg-slate-950/60 px-2 py-1 rounded-md border border-white/10">
+              Xem trước ảnh nền
+            </span>
+          </div>
+        )}
+        {newTourneyBackgroundError && (
+          <p className="text-[11px] font-semibold text-rose-400 flex items-start gap-1.5">
+            <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+            <span>{newTourneyBackgroundError}</span>
+          </p>
+        )}
+      </div>
+
       {isEditingTournament && isTournamentCompleted ? (
         <div className="space-y-3">
           <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2.5 text-[11px] font-semibold text-amber-200 flex items-start gap-1.5">
@@ -3994,7 +4167,7 @@ export const TournamentsView: React.FC = () => {
               className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm shadow-md shadow-emerald-600/20 transition cursor-pointer shrink-0"
             >
               <Plus className="w-4 h-4" />
-              + Tạo Giải Đấu Mới
+              Tạo Giải Đấu Mới
             </button>
           )}
         </div>
@@ -4032,7 +4205,19 @@ export const TournamentsView: React.FC = () => {
           
           {/* Tournament Overview Card & Podium Banner */}
           <div className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-amber-950/40 via-slate-900 to-emerald-950/40 border border-amber-500/30 p-5 sm:p-8">
-            <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-5">
+            {activeTourneyDetail.tournament.backgroundUrl && (
+              <>
+                <img
+                  src={activeTourneyDetail.tournament.backgroundUrl}
+                  alt=""
+                  aria-hidden="true"
+                  data-testid="tournament-background"
+                  className="absolute inset-0 w-full h-full object-cover"
+                />
+                <div className="absolute inset-0 bg-gradient-to-r from-slate-950/95 via-slate-950/80 to-slate-950/55" />
+              </>
+            )}
+            <div className="relative flex flex-col lg:flex-row items-start lg:items-center justify-between gap-5">
               <div className="space-y-2 min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="text-xs px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-bold border border-emerald-500/30">
@@ -4172,7 +4357,7 @@ export const TournamentsView: React.FC = () => {
 
             {/* Vinh Danh Vô Địch - Podium Display */}
             {podiumEntries.length > 0 && (
-              <div className="mt-6 pt-6 border-t border-slate-800/80" data-testid="tournament-podium-banner">
+              <div className="relative mt-6 pt-6 border-t border-slate-800/80" data-testid="tournament-podium-banner">
                 <div className="flex items-center justify-between mb-4">
                   <div className="text-xs font-bold uppercase tracking-wider text-amber-400 flex items-center gap-2">
                     <Sparkles className="w-4 h-4" />

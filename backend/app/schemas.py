@@ -194,6 +194,7 @@ class TournamentOut(ORMModel):
     end_date: str | None = None
     rules_note: str | None = None
     live_rules: dict | None = None
+    background_url: str | None = None
     auto_advance_knockout: bool = True
     has_third_place_match: bool = False
     courts: list[TournamentCourtOut] = Field(default_factory=list)
@@ -414,6 +415,7 @@ class TournamentCreate(InputModel):
     rules_note: str | None = None
     group_count: int = 2
     live_rules: dict | None = None
+    background_url: str | None = None
     auto_advance_knockout: bool = True
     has_third_place_match: bool = False
     courts: list[TournamentCourtInput | str] | None = None
@@ -432,6 +434,7 @@ class TournamentUpdate(InputModel):
     rules_note: str | None = None
     group_count: int | None = None
     live_rules: dict | None = None
+    background_url: str | None = None
     auto_advance_knockout: bool | None = None
     has_third_place_match: bool | None = None
     courts: list[TournamentCourtInput | str] | None = None
@@ -580,6 +583,27 @@ class PublicStatsOut(ResponseModel):
     tournament_count: int
     total_fund_collected: int
     demo_club_count: int
+
+
+class PublicUpcomingTournamentOut(ResponseModel):
+    id: int
+    name: str
+    description: str | None = None
+    sport: str | None = None
+    status: str
+    start_date: str | None = None
+    end_date: str | None = None
+    background_url: str | None = None
+    club_id: int
+    club_name: str
+    club_slug: str
+    club_location: str | None = None
+    club_region: str = ""
+    club_logo_url: str | None = None
+    categories: list[str] = Field(default_factory=list)
+    team_count: int = 0
+    match_count: int = 0
+    completed_match_count: int = 0
 
 
 class JoinTokenCreate(InputModel):

@@ -43,6 +43,8 @@ def _run_light_migrations() -> None:
             )
         if "live_rules_json" not in tournament_columns:
             conn.execute(text("ALTER TABLE tournaments ADD COLUMN live_rules_json TEXT"))
+        if "background_url" not in tournament_columns:
+            conn.execute(text("ALTER TABLE tournaments ADD COLUMN background_url TEXT"))
         if "auto_advance_knockout" not in tournament_columns:
             conn.execute(
                 text(

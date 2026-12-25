@@ -143,6 +143,7 @@ export interface Tournament {
   startDate: string | null;
   endDate: string | null;
   rulesNote: string | null;
+  backgroundUrl?: string | null;
   autoAdvanceKnockout?: boolean;
   hasThirdPlaceMatch?: boolean;
   liveRules?: LiveRules | null;
@@ -274,6 +275,27 @@ export interface PublicStats {
   tournamentCount: number;
   totalFundCollected: number;
   demoClubCount: number;
+}
+
+export interface PublicUpcomingTournament {
+  id: number;
+  name: string;
+  description: string | null;
+  sport: string | null;
+  status: 'scheduled' | 'ongoing';
+  startDate: string | null;
+  endDate: string | null;
+  backgroundUrl: string | null;
+  clubId: number;
+  clubName: string;
+  clubSlug: string;
+  clubLocation: string | null;
+  clubRegion: string;
+  clubLogoUrl: string | null;
+  categories: string[];
+  teamCount: number;
+  matchCount: number;
+  completedMatchCount: number;
 }
 
 export interface PublicConfig {

@@ -11,6 +11,7 @@ import os
 import sqlite3
 import unittest
 import uuid
+from datetime import datetime, timedelta, timezone
 
 from tests.test_satellite import AppServer, http_request
 
@@ -2523,6 +2524,236 @@ class NewBugListFixesTests(FixBase):
         self.assertEqual(status, 200, updated)
         status, body, _ = self.api("GET", f"/api/tournaments/{tid}")
         self.assertEqual(status, 401, body)
+
+
+class TournamentBackgroundAndUpcomingTests(FixBase):
+    TINY_PNG = (
+        "data:image/png;base64,"
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    )
+
+    def _set_public(self, club_id, headers, is_public=True):
+        status, body, _ = self.api(
+            "PUT",
+            f"/api/clubs/{club_id}",
+            body={"isPublic": is_public},
+            headers=headers,
+        )
+        self.assertEqual(status, 200, body)
+
+    def test_01_background_upload_validation_and_update(self):
+        club = self.create_club(suffix="bg01")
+        club_id = club["club"]["id"]
+        headers, _ = self.admin_headers(club)
+
+        for invalid in (
+            "javascript:alert(1)",
+            "https://example.com/background.jpg",
+            "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=",
+            "data:image/png;base64,!!!not-base64!!!",
+            "data:image/png;base64,",
+        ):
+            status, body, _ = self.api(
+                "POST",
+                f"/api/clubs/{club_id}/tournaments",
+                body={"name": "Giải ảnh lỗi", "groupCount": 1, "backgroundUrl": invalid},
+                headers=headers,
+            )
+            self.assertEqual(status, 400, (invalid, body))
+
+        tournament = self.create_tournament(
+            club_id,
+            headers,
+            name="Giải có ảnh nền",
+            groupCount=1,
+            backgroundUrl=self.TINY_PNG,
+        )
+        self.assertEqual(tournament["backgroundUrl"], self.TINY_PNG)
+        tid = tournament["id"]
+
+        status, detail, _ = self.api("GET", f"/api/tournaments/{tid}", headers=headers)
+        self.assertEqual(status, 200, detail)
+        self.assertEqual(detail["tournament"]["backgroundUrl"], self.TINY_PNG)
+        status, listed, _ = self.api(
+            "GET", f"/api/clubs/{club_id}/tournaments", headers=headers
+        )
+        self.assertEqual(status, 200, listed)
+        self.assertEqual(listed[0]["backgroundUrl"], self.TINY_PNG)
+
+        # Public viewers can read the background of a public club.
+        self._set_public(club_id, headers, True)
+        status, public_detail, _ = self.api("GET", f"/api/tournaments/{tid}")
+        self.assertEqual(status, 200, public_detail)
+        self.assertEqual(public_detail["tournament"]["backgroundUrl"], self.TINY_PNG)
+        self._set_public(club_id, headers, False)
+
+        # Invalid updates are rejected and do not overwrite the stored image.
+        status, body, _ = self.api(
+            "PUT",
+            f"/api/tournaments/{tid}",
+            body={"backgroundUrl": "https://example.com/x.png"},
+            headers=headers,
+        )
+        self.assertEqual(status, 400, body)
+
+        # Clearing the background works with null.
+        status, cleared, _ = self.api(
+            "PUT", f"/api/tournaments/{tid}", body={"backgroundUrl": None}, headers=headers
+        )
+        self.assertEqual(status, 200, cleared)
+        self.assertIsNone(cleared["backgroundUrl"])
+
+        # Completed tournaments may still change/remove their background image.
+        conn = sqlite3.connect(self.server.db_path, timeout=5)
+        try:
+            conn.execute("UPDATE tournaments SET status = 'completed' WHERE id = ?", (tid,))
+            conn.commit()
+        finally:
+            conn.close()
+        status, updated, _ = self.api(
+            "PUT",
+            f"/api/tournaments/{tid}",
+            body={"backgroundUrl": self.TINY_PNG},
+            headers=headers,
+        )
+        self.assertEqual(status, 200, updated)
+        self.assertEqual(updated["backgroundUrl"], self.TINY_PNG)
+        status, updated, _ = self.api(
+            "PUT",
+            f"/api/tournaments/{tid}",
+            body={"backgroundUrl": None},
+            headers=headers,
+        )
+        self.assertEqual(status, 200, updated)
+        self.assertIsNone(updated["backgroundUrl"])
+
+    def test_02_public_upcoming_tournaments_scope_and_order(self):
+        today = (datetime.now(timezone.utc) + timedelta(hours=7)).date()
+
+        def day(offset):
+            return (today + timedelta(days=offset)).isoformat()
+
+        public_club = self.create_club(suffix="up-pub")
+        public_id = public_club["club"]["id"]
+        public_headers, _ = self.admin_headers(public_club)
+        self._set_public(public_id, public_headers, True)
+
+        private_club = self.create_club(suffix="up-priv")
+        private_id = private_club["club"]["id"]
+        private_headers, _ = self.admin_headers(private_club)
+
+        demo_club = self.create_club(suffix="up-demo")
+        demo_id = demo_club["club"]["id"]
+        demo_headers, _ = self.admin_headers(demo_club)
+        self._set_public(demo_id, demo_headers, True)
+        conn = sqlite3.connect(self.server.db_path, timeout=5)
+        try:
+            conn.execute("UPDATE clubs SET data_class = 'demo' WHERE id = ?", (demo_id,))
+            conn.commit()
+        finally:
+            conn.close()
+
+        scheduled_later = self.create_tournament(
+            public_id,
+            public_headers,
+            name="Giải sắp xa",
+            groupCount=1,
+            startDate=day(10),
+            endDate=day(11),
+        )
+        scheduled_soon = self.create_tournament(
+            public_id,
+            public_headers,
+            name="Giải sắp gần",
+            groupCount=1,
+            startDate=day(3),
+            endDate=day(4),
+            backgroundUrl=self.TINY_PNG,
+        )
+        ongoing = self.create_tournament(
+            public_id,
+            public_headers,
+            name="Giải đang chạy",
+            groupCount=1,
+            startDate=day(0),
+            endDate=day(2),
+        )
+        completed = self.create_tournament(
+            public_id,
+            public_headers,
+            name="Giải đã xong",
+            groupCount=1,
+            startDate=day(-2),
+            endDate=day(-1),
+        )
+        stale_scheduled = self.create_tournament(
+            public_id,
+            public_headers,
+            name="Giải cũ chưa chốt",
+            groupCount=1,
+            startDate=day(-5),
+            endDate=day(-4),
+        )
+        self.create_tournament(
+            private_id,
+            private_headers,
+            name="Giải CLB riêng tư",
+            groupCount=1,
+            startDate=day(1),
+            endDate=day(2),
+        )
+        self.create_tournament(
+            demo_id,
+            demo_headers,
+            name="Giải CLB demo",
+            groupCount=1,
+            startDate=day(1),
+            endDate=day(2),
+        )
+
+        conn = sqlite3.connect(self.server.db_path, timeout=5)
+        try:
+            conn.execute(
+                "UPDATE tournaments SET status = 'ongoing' WHERE id = ?", (ongoing["id"],)
+            )
+            conn.execute(
+                "UPDATE tournaments SET status = 'completed' WHERE id = ?", (completed["id"],)
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        status, rows, _ = self.api("GET", "/api/public/upcoming-tournaments")
+        self.assertEqual(status, 200, rows)
+        names = [row["name"] for row in rows]
+        self.assertEqual(
+            names,
+            ["Giải đang chạy", "Giải sắp gần", "Giải sắp xa"],
+            names,
+        )
+        self.assertNotIn(stale_scheduled["id"], [row["id"] for row in rows])
+        self.assertNotIn(completed["id"], [row["id"] for row in rows])
+        for row in rows:
+            self.assertEqual(row["clubId"], public_id)
+            self.assertEqual(row["clubSlug"], public_club["club"]["slug"])
+            self.assertTrue(row["categories"])
+            self.assertIn("teamCount", row)
+            self.assertIn("matchCount", row)
+            self.assertIn("completedMatchCount", row)
+
+        soon_row = next(row for row in rows if row["id"] == scheduled_soon["id"])
+        self.assertEqual(soon_row["status"], "scheduled")
+        self.assertEqual(soon_row["backgroundUrl"], self.TINY_PNG)
+        self.assertIsNotNone(soon_row["startDate"])
+
+        status, limited, _ = self.api("GET", "/api/public/upcoming-tournaments?limit=1")
+        self.assertEqual(status, 200, limited)
+        self.assertEqual([row["id"] for row in limited], [ongoing["id"]])
+
+        self._set_public(public_id, public_headers, False)
+        status, rows_after, _ = self.api("GET", "/api/public/upcoming-tournaments")
+        self.assertEqual(status, 200, rows_after)
+        self.assertEqual(rows_after, [])
 
 
 if __name__ == "__main__":

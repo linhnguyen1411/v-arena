@@ -13,6 +13,7 @@ import {
   SuperOverview,
   SuperClubRow,
   PublicStats,
+  PublicUpcomingTournament,
   PublicConfig,
   JoinTokenCreated,
   JoinTokenRow,
@@ -272,6 +273,12 @@ export const api = {
   getPublicStats: async (): Promise<PublicStats> => {
     const res = await apiFetch(`${API_BASE}/public/stats`);
     if (!res.ok) await parseError(res, 'Không thể tải số liệu hệ thống');
+    return res.json();
+  },
+
+  getPublicUpcomingTournaments: async (): Promise<PublicUpcomingTournament[]> => {
+    const res = await apiFetch(`${API_BASE}/public/upcoming-tournaments`);
+    if (!res.ok) await parseError(res, 'Không thể tải danh sách giải đấu sắp diễn ra');
     return res.json();
   },
 

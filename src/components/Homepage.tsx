@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useClub } from '../context/ClubContext.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
 import { api } from '../services/api.ts';
-import { Club, PublicStats } from '../types/index.ts';
+import { Club, PublicStats, PublicUpcomingTournament } from '../types/index.ts';
 import { BrandLogo } from './BrandLogo.tsx';
 import { Footer } from './Footer.tsx';
 import { AffiliateSlot } from './AffiliateSlot.tsx';
@@ -46,6 +46,7 @@ interface HomepageProps {
 }
 
 const NAV_LINKS = [
+  { id: 'upcoming', label: 'Giải Đấu' },
   { id: 'sports', label: 'Môn Thể Thao' },
   { id: 'features', label: 'Tính Năng CLB' },
   { id: 'pricing', label: 'Bảng Giá' },
@@ -194,6 +195,13 @@ function matchesRegion(club: Club, regionId: string): boolean {
   return region.keywords.some(kw => value.includes(kw));
 }
 
+function formatTournamentDay(value?: string | null): string {
+  const raw = (value || '').trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
+  if (!match) return raw;
+  return `${match[3]}/${match[2]}/${match[1]}`;
+}
+
 export const Homepage: React.FC<HomepageProps> = ({ onOpenNewClubModal }) => {
   const { clubs, setActiveClub } = useClub();
   const { isAdminOfClub, hasViewAccessToClub, setClubAdminSession } = useAuth();
@@ -211,6 +219,7 @@ export const Homepage: React.FC<HomepageProps> = ({ onOpenNewClubModal }) => {
   const [selectedSport, setSelectedSport] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [publicStats, setPublicStats] = useState<PublicStats | null>(null);
+  const [upcomingTournaments, setUpcomingTournaments] = useState<PublicUpcomingTournament[]>([]);
 
   useEffect(() => {
     let active = true;
@@ -221,6 +230,14 @@ export const Homepage: React.FC<HomepageProps> = ({ onOpenNewClubModal }) => {
       })
       .catch(() => {
         if (active) setPublicStats(null);
+      });
+    api
+      .getPublicUpcomingTournaments()
+      .then((list) => {
+        if (active) setUpcomingTournaments(Array.isArray(list) ? list : []);
+      })
+      .catch(() => {
+        if (active) setUpcomingTournaments([]);
       });
     return () => {
       active = false;
@@ -314,6 +331,28 @@ export const Homepage: React.FC<HomepageProps> = ({ onOpenNewClubModal }) => {
   const openLogin = (cta: string) => {
     trackEvent('cta_click', { screen: 'home', metadata: { cta_position: cta } });
     openLoginModal();
+  };
+
+  const openPublicTournament = async (item: PublicUpcomingTournament) => {
+    trackEvent('cta_click', { screen: 'home', metadata: { cta_position: 'upcoming_tournament' } });
+    let club = clubs.find((c) => c.id === item.clubId) || clubs.find((c) => c.slug === item.clubSlug);
+    if (!club) {
+      try {
+        club = await api.getClubBySlug(item.clubSlug);
+      } catch {
+        return;
+      }
+    }
+    setActiveClub(club, true);
+    try {
+      window.history.replaceState(
+        null,
+        '',
+        `/${club.slug}?tab=tournaments&tournament=${item.id}`
+      );
+    } catch {
+      // Ignore history errors.
+    }
   };
 
   return (
@@ -493,6 +532,152 @@ export const Homepage: React.FC<HomepageProps> = ({ onOpenNewClubModal }) => {
             </p>
           </div>
         </section>
+
+        {upcomingTournaments.length > 0 && (
+          <section id="upcoming" className="py-12 sm:py-20 border-b border-slate-800/70 bg-slate-950">
+            <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8 sm:space-y-10">
+              <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+                <div className="space-y-2 max-w-2xl">
+                  <p className="text-xs font-bold uppercase tracking-[0.2em] text-amber-400">
+                    Giải Đấu Công Khai
+                  </p>
+                  <h2 className="font-display text-3xl sm:text-5xl font-extrabold uppercase tracking-tight text-white">
+                    Giải Đấu Sắp &amp; Đang Diễn Ra
+                  </h2>
+                  <p className="text-sm text-slate-400">
+                    Các giải đấu công khai đến từ câu lạc bộ trên hệ thống — bấm để xem bảng đấu, lịch thi đấu và kết quả trực tiếp.
+                  </p>
+                </div>
+                <span className="inline-flex items-center gap-2 self-start md:self-auto px-3 py-1.5 rounded-full border border-amber-500/40 bg-amber-500/10 text-[11px] font-bold text-amber-300 whitespace-nowrap">
+                  <Trophy className="w-3.5 h-3.5" />
+                  {upcomingTournaments.length} giải đang được ghim
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+                {upcomingTournaments.map((item) => {
+                  const isOngoing = item.status === 'ongoing';
+                  const dateText = item.startDate
+                    ? `${formatTournamentDay(item.startDate)}${
+                        item.endDate && item.endDate !== item.startDate
+                          ? ` → ${formatTournamentDay(item.endDate)}`
+                          : ''
+                      }`
+                    : 'Lịch sẽ cập nhật';
+                  return (
+                    <article
+                      key={item.id}
+                      data-testid={`home-upcoming-tournament-${item.id}`}
+                      className="group relative overflow-hidden rounded-xl border border-slate-800 hover:border-emerald-500/50 transition bg-slate-900 flex flex-col"
+                    >
+                      <div className="relative h-36 sm:h-40 overflow-hidden bg-gradient-to-br from-amber-950/70 via-slate-900 to-emerald-950/60">
+                        {item.backgroundUrl ? (
+                          <img
+                            src={item.backgroundUrl}
+                            alt=""
+                            aria-hidden="true"
+                            data-testid={`home-upcoming-background-${item.id}`}
+                            className="absolute inset-0 w-full h-full object-cover"
+                          />
+                        ) : (
+                          <Trophy className="absolute right-4 bottom-3 w-12 h-12 text-amber-400/25" />
+                        )}
+                        <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/40 to-slate-950/10" />
+                        <div className="absolute top-3 left-3 flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider border ${
+                              isOngoing
+                                ? 'bg-rose-500/20 border-rose-500/50 text-rose-200'
+                                : 'bg-amber-500/20 border-amber-500/50 text-amber-200'
+                            }`}
+                          >
+                            {isOngoing && <span className="w-1.5 h-1.5 rounded-full bg-rose-400 animate-pulse" />}
+                            {isOngoing ? 'Đang diễn ra' : 'Sắp diễn ra'}
+                          </span>
+                          {item.sport && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-950/70 border border-white/10 text-slate-200">
+                              {item.sport}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="p-4 sm:p-5 flex flex-col gap-3 flex-1">
+                        <div className="space-y-1.5">
+                          <h3 className="text-base sm:text-lg font-extrabold text-white leading-snug line-clamp-2">
+                            {item.name}
+                          </h3>
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-300">
+                            <span className="inline-flex items-center gap-1.5 min-w-0">
+                              <CalendarCheck2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                              <span className="font-semibold">{dateText}</span>
+                            </span>
+                            <span className="inline-flex items-center gap-1.5 min-w-0">
+                              <MapPin className="w-3.5 h-3.5 text-orange-400 shrink-0" />
+                              <span className="truncate">
+                                {item.clubName}
+                                {item.clubRegion
+                                  ? ` · ${item.clubRegion}`
+                                  : item.clubLocation
+                                    ? ` · ${item.clubLocation}`
+                                    : ''}
+                              </span>
+                            </span>
+                          </div>
+                        </div>
+
+                        {item.categories.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {item.categories.slice(0, 3).map((cat) => (
+                              <span
+                                key={cat}
+                                className="px-2 py-0.5 rounded-md bg-slate-950 border border-slate-800 text-[10px] font-bold text-slate-300"
+                              >
+                                {cat}
+                              </span>
+                            ))}
+                            {item.categories.length > 3 && (
+                              <span className="px-2 py-0.5 text-[10px] font-bold text-slate-500">
+                                +{item.categories.length - 3} hạng mục
+                              </span>
+                            )}
+                          </div>
+                        )}
+
+                        {item.description && (
+                          <p className="text-xs text-slate-400 line-clamp-2">{item.description}</p>
+                        )}
+
+                        <div className="mt-auto pt-3 border-t border-slate-800/80 flex items-center justify-between gap-2 text-[11px] text-slate-400">
+                          <span className="inline-flex items-center gap-1.5 min-w-0">
+                            <Users className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                            <span className="truncate">
+                              {item.teamCount > 0 ? `${item.teamCount} đội` : 'Chưa có đội'}
+                              {item.matchCount > 0 ? ` · ${item.completedMatchCount}/${item.matchCount} trận` : ''}
+                            </span>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => void openPublicTournament(item)}
+                            data-testid={`home-upcoming-open-${item.id}`}
+                            className="inline-flex items-center gap-1 text-emerald-400 font-bold hover:text-emerald-300 cursor-pointer whitespace-nowrap"
+                          >
+                            Xem giải
+                            <ChevronRight className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+
+              <p className="text-[11px] text-slate-500">
+                Danh sách lấy trực tiếp từ các giải đấu đang mở hoặc đang diễn ra của CLB công khai trên hệ thống.
+              </p>
+            </div>
+          </section>
+        )}
 
         <section id="quick-setup" className="py-12 sm:py-20 border-b border-slate-800/70 bg-slate-900/35">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8 sm:space-y-10">
