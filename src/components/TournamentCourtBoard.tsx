@@ -480,12 +480,12 @@ export const TournamentCourtBoard: React.FC<TournamentCourtBoardProps> = ({
         )}
       </div>
 
-      {isTournamentCompleted && (
+      {isClubAdmin && isTournamentCompleted && (
         <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs font-semibold text-amber-300">
           Giải đấu đã kết thúc — bảng sân chỉ còn xem lại, không thể xếp trận mới.
         </div>
       )}
-      {!isTournamentStarted && !isTournamentCompleted && (
+      {isClubAdmin && !isTournamentStarted && !isTournamentCompleted && (
         <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs font-semibold text-amber-300">
           Giải đấu chưa bắt đầu. Admin vẫn có thể xếp trận vào sân, phân công trọng tài và đặt giờ dự kiến; nút bắt đầu trận sẽ khả dụng sau khi bấm &quot;Bắt Đầu Giải&quot;.
         </div>

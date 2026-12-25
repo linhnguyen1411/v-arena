@@ -22,6 +22,7 @@ import {
 import { api, getApiErrorMessage, getAuthHeaders } from '../services/api.ts';
 import { useLiveStream } from '../hooks/useLiveStream.ts';
 import { getRefereeSession } from '../utils/refereeSession.ts';
+import { sortGroupStandings } from '../utils/standings.ts';
 import { KnockoutBracket, KnockoutMatchDraft } from './KnockoutBracket.tsx';
 import { DateInputVn } from './DateInputVn.tsx';
 import { LiveRulesEditor } from './LiveRulesEditor.tsx';
@@ -4087,7 +4088,7 @@ export const TournamentsView: React.FC = () => {
                     <span>Cơ cấu giải thưởng: {activeTourneyDetail.tournament.prizePool}</span>
                   </div>
                 )}
-                {activeTourneyDetail.tournament.status === 'scheduled' && (
+                {isClubAdmin && activeTourneyDetail.tournament.status === 'scheduled' && (
                   <p className="text-[11px] text-amber-300/90">
                     Giải chưa bắt đầu. Trạng thái sẽ tự chuyển sang Đang diễn ra khi Admin bấm
                     &quot;Bắt Đầu Giải&quot;
@@ -4742,7 +4743,7 @@ export const TournamentsView: React.FC = () => {
 
           {activeTab === 'teams' && (
             <div className="space-y-4">
-              {isTournamentCompleted && (
+              {isClubAdmin && isTournamentCompleted && (
                 <div
                   data-testid="tournament-completed-add-team-lock"
                   className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs font-semibold text-amber-300"
@@ -5574,7 +5575,7 @@ export const TournamentsView: React.FC = () => {
                 </h3>
                 <span className="inline-flex items-center gap-1.5 self-start sm:self-auto px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-[11px] font-semibold text-slate-300">
                   <Trophy className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                  Thắng 3 điểm — Thua 1 điểm — Chỉ tính trận vòng bảng · Xếp theo Điểm → Hiệu số → Số trận thắng
+                  Thắng 3 điểm — Thua 0 điểm — Chỉ tính trận vòng bảng · Xếp theo Điểm → Hiệu số → Đối đầu
                 </span>
               </div>
 
@@ -5651,16 +5652,10 @@ export const TournamentsView: React.FC = () => {
 
                     <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                       {catGroups.map((group) => {
-                        const groupTeams = catTeams
-                          .filter((t) => t.groupId === group.id)
-                          .slice()
-                          .sort(
-                            (a, b) =>
-                              (b.points - a.points) ||
-                              ((b.pointDifference ?? 0) - (a.pointDifference ?? 0)) ||
-                              (b.matchesWon - a.matchesWon) ||
-                              (a.id - b.id)
-                          );
+                        const groupTeams = sortGroupStandings(
+                          catTeams.filter((t) => t.groupId === group.id),
+                          catMatches
+                        );
                         const groupMatches = catMatches.filter(
                           (m) => m.stage === 'group' && m.groupId === group.id
                         );
@@ -5912,13 +5907,13 @@ export const TournamentsView: React.FC = () => {
               </div>
             )}
 
-            {isTournamentScheduled && (
+            {isClubAdmin && isTournamentScheduled && (
               <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs font-semibold text-amber-300">
                 Giải đấu chưa bắt đầu. Admin vẫn có thể xếp trận vào sân, phân công trọng tài và đặt giờ dự kiến;
                 nhập kết quả và nút bắt đầu trận sẽ khả dụng sau khi bấm &apos;Bắt Đầu Giải&apos;.
               </div>
             )}
-            {isTournamentCompleted && (
+            {isClubAdmin && isTournamentCompleted && (
               <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs font-semibold text-amber-300">
                 Giải đấu đã kết thúc — chỉ có thể sửa tỉ số trận đấu, không thể thêm trận hoặc xếp lịch mới.
               </div>

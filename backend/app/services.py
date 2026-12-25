@@ -226,6 +226,54 @@ def recompute_member_stats(db: Session, club_id: int) -> None:
     db.flush()
 
 
+def _order_tied_teams(
+    tied: list[TournamentTeam], matches: list[TournamentMatch]
+) -> list[TournamentTeam]:
+    tied_ids = {team.id for team in tied}
+    h2h_points = {team.id: 0 for team in tied}
+    h2h_diff = {team.id: 0 for team in tied}
+    for match in matches:
+        if match.status != "completed" or match.stage != "group":
+            continue
+        if match.team1_id not in tied_ids or match.team2_id not in tied_ids:
+            continue
+        if match.winner_team_id not in tied_ids:
+            continue
+        h2h_points[match.winner_team_id] += 3
+        diff = score_point_difference(match.score)
+        if diff is not None:
+            h2h_diff[match.team1_id] += diff
+            h2h_diff[match.team2_id] -= diff
+    return sorted(
+        tied,
+        key=lambda team: (-h2h_points[team.id], -h2h_diff[team.id], team.id),
+    )
+
+
+def sort_group_standings(
+    teams: list[TournamentTeam], matches: list[TournamentMatch]
+) -> list[TournamentTeam]:
+    """Rank by match points, then point difference, then head-to-head among tied teams."""
+    ordered = sorted(
+        teams,
+        key=lambda team: (-team.points, -(team.point_difference or 0)),
+    )
+    result: list[TournamentTeam] = []
+    index = 0
+    while index < len(ordered):
+        end = index + 1
+        while (
+            end < len(ordered)
+            and ordered[end].points == ordered[index].points
+            and (ordered[end].point_difference or 0) == (ordered[index].point_difference or 0)
+        ):
+            end += 1
+        cluster = ordered[index:end]
+        result.extend(_order_tied_teams(cluster, matches) if len(cluster) > 1 else cluster)
+        index = end
+    return result
+
+
 def recompute_tournament_team_stats(db: Session, tournament_id: int) -> None:
     db.flush()
     teams = db.scalars(
@@ -272,7 +320,6 @@ def recompute_tournament_team_stats(db: Session, tournament_id: int) -> None:
         winner.matches_won += 1
         loser.matches_lost += 1
         winner.points += 3
-        loser.points += 1
 
         diff = score_point_difference(match.score)
         if diff is not None:
@@ -280,12 +327,11 @@ def recompute_tournament_team_stats(db: Session, tournament_id: int) -> None:
             team1.point_difference += diff
             team2.point_difference -= diff
 
-    ordered = sorted(
-        teams,
-        key=lambda team: (team.points, team.point_difference, team.matches_won),
-        reverse=True,
-    )
-    for index, team in enumerate(ordered, start=1):
-        team.rank = index
+    buckets: dict[tuple[int | None, int | None], list[TournamentTeam]] = {}
+    for team in teams:
+        buckets.setdefault((team.category_id, team.group_id), []).append(team)
+    for bucket in buckets.values():
+        for index, team in enumerate(sort_group_standings(bucket, matches), start=1):
+            team.rank = index
 
     db.flush()

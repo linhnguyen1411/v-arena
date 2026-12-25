@@ -4,6 +4,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .models import LiveMatch, Tournament, TournamentGroup, TournamentMatch, TournamentTeam
+from .services import sort_group_standings
 
 
 @dataclass
@@ -171,15 +172,15 @@ def _group_is_complete(matches: list[TournamentMatch], group_id: int) -> bool:
     return all(match.status == "completed" for match in relevant)
 
 
-def _sorted_group_teams(teams: list[TournamentTeam], group_id: int) -> list[TournamentTeam]:
-    return sorted(
-        (
-            team
-            for team in teams
-            if team.group_id == group_id and not getattr(team, "is_pending", False)
-        ),
-        key=lambda team: (-team.points, -team.point_difference, -team.matches_won, team.id),
-    )
+def _sorted_group_teams(
+    teams: list[TournamentTeam], group_id: int, matches: list[TournamentMatch]
+) -> list[TournamentTeam]:
+    eligible = [
+        team
+        for team in teams
+        if team.group_id == group_id and not getattr(team, "is_pending", False)
+    ]
+    return sort_group_standings(eligible, matches)
 
 
 def _slot_match(
@@ -457,7 +458,7 @@ def _group_stage_bracket_size(group_count: int) -> int | None:
 
 def _group_stage_ready(groups, teams, matches) -> bool:
     for group in groups:
-        if len(_sorted_group_teams(teams, group.id)) < 2:
+        if len(_sorted_group_teams(teams, group.id, matches)) < 2:
             return False
         if not _group_is_complete(matches, group.id):
             return False
@@ -505,7 +506,7 @@ def _sync_group_stage_knockout(
     if bracket_size is None:
         return 0, "không hỗ trợ"
 
-    standings = {group.id: _sorted_group_teams(teams, group.id) for group in groups}
+    standings = {group.id: _sorted_group_teams(teams, group.id, matches) for group in groups}
     if not _group_stage_ready(groups, teams, matches):
         return 0, "vòng bảng"
     if not getattr(contest, "auto_advance_knockout", True):

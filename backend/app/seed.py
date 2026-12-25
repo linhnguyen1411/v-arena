@@ -22,7 +22,7 @@ from .models import (
     Transaction,
 )
 from .security import format_thousands, hash_password, vietnam_date_str, vietnam_today
-from .services import recompute_tournament_team_stats
+from .services import recompute_tournament_team_stats, sort_group_standings
 
 SKILL_RATING = {"beginner": 1, "intermediate": 2, "advanced": 3, "pro": 4}
 MEMBER_SEED = 20261113
@@ -424,12 +424,10 @@ def _simulate_tournament_match(
     return _score_for(rng, 1 if winner_is_team1 else 2), winner
 
 
-def _rank_group(teams: list[TournamentTeam]) -> list[TournamentTeam]:
-    return sorted(
-        teams,
-        key=lambda team: (team.points, team.point_difference, team.matches_won),
-        reverse=True,
-    )
+def _rank_group(
+    teams: list[TournamentTeam], matches: list[TournamentMatch]
+) -> list[TournamentTeam]:
+    return sort_group_standings(teams, matches)
 
 
 def _seed_main_club(db: Session, rng: random.Random, admin_password: str, view_password: str) -> Club:
@@ -532,10 +530,11 @@ def _seed_main_club(db: Session, rng: random.Random, admin_password: str, view_p
     ]
 
     order_index = 1
+    group_matches: dict[int, list[TournamentMatch]] = {group.id: [] for group in groups}
     for group, group_teams in ((groups[0], teams[:4]), (groups[1], teams[4:])):
         for round_index, (team1, team2) in enumerate(combinations(group_teams, 2), start=1):
             score, winner = _simulate_tournament_match(rng, team1, team2, members_by_id)
-            _new_tournament_match(
+            created_match = _new_tournament_match(
                 db,
                 tournament,
                 stage="group",
@@ -548,11 +547,12 @@ def _seed_main_club(db: Session, rng: random.Random, admin_password: str, view_p
                 winner=winner,
                 scheduled_at=f"18:00 · {(today - timedelta(days=14 - round_index)).strftime('%d/%m')}",
             )
+            group_matches[group.id].append(created_match)
             order_index += 1
 
     recompute_tournament_team_stats(db, tournament.id)
-    group_a = _rank_group(teams[:4])
-    group_b = _rank_group(teams[4:])
+    group_a = _rank_group(teams[:4], group_matches[groups[0].id])
+    group_b = _rank_group(teams[4:], group_matches[groups[1].id])
     semi_pairs = [(group_a[0], group_b[1]), (group_b[0], group_a[1])]
     for index, (team1, team2) in enumerate(semi_pairs, start=1):
         _new_tournament_match(
@@ -692,7 +692,7 @@ def _seed_main_club(db: Session, rng: random.Random, admin_password: str, view_p
         match_type="doubles",
         status="completed",
         prize_pool="2.000.000đ + Cúp Vô Địch",
-        rules_note="Vòng tròn 1 lượt tính điểm 3-1. Hai đội dẫn đầu vào chung kết.",
+        rules_note="Vòng tròn 1 lượt tính điểm 3-0 (thắng 3, thua 0). Hai đội dẫn đầu vào chung kết.",
         start_date=today - timedelta(days=172),
         end_date=today - timedelta(days=151),
         group_names=["Bảng A"],
@@ -703,9 +703,10 @@ def _seed_main_club(db: Session, rng: random.Random, admin_password: str, view_p
         for a, b in rr_pairs
     ]
     rr_order = 1
+    rr_matches: list[TournamentMatch] = []
     for round_index, (team1, team2) in enumerate(combinations(rr_teams, 2), start=1):
         score, winner = _simulate_tournament_match(rng, team1, team2, members_by_id)
-        _new_tournament_match(
+        rr_match = _new_tournament_match(
             db,
             round_robin,
             stage="group",
@@ -718,9 +719,10 @@ def _seed_main_club(db: Session, rng: random.Random, admin_password: str, view_p
             winner=winner,
             scheduled_at=f"19:00 · {(today - timedelta(days=166 - round_index)).strftime('%d/%m')}",
         )
+        rr_matches.append(rr_match)
         rr_order += 1
     recompute_tournament_team_stats(db, round_robin.id)
-    rr_ranked = _rank_group(rr_teams)
+    rr_ranked = _rank_group(rr_teams, rr_matches)
     final_score, rr_champion = _simulate_tournament_match(rng, rr_ranked[0], rr_ranked[1], members_by_id)
     rr_runner_up = rr_ranked[1] if rr_champion is rr_ranked[0] else rr_ranked[0]
     _new_tournament_match(

@@ -498,7 +498,7 @@ class TournamentRulesTests(FixBase):
         self.assertEqual(body["status"], "completed")
         teams = team_by_id()
         self.assertEqual(teams[team1["id"]]["points"], 3)
-        self.assertEqual(teams[team2["id"]]["points"], 1)
+        self.assertEqual(teams[team2["id"]]["points"], 0)
         members = members_by_id()
         self.assertEqual(members[member_ids[0]]["totalWins"], 1)
         self.assertEqual(members[member_ids[2]]["totalLosses"], 1)
@@ -513,7 +513,7 @@ class TournamentRulesTests(FixBase):
         self.assertEqual(body["score"], "18-21")
         teams = team_by_id()
         self.assertEqual(teams[team2["id"]]["points"], 3)
-        self.assertEqual(teams[team1["id"]]["points"], 1)
+        self.assertEqual(teams[team1["id"]]["points"], 0)
         members = members_by_id()
         self.assertEqual(members[member_ids[2]]["totalWins"], 1)
         self.assertEqual(members[member_ids[0]]["totalWins"], 0)
@@ -1420,7 +1420,7 @@ class TournamentLifecycleFixesTests(FixBase):
         self.assertEqual(teams[a1["id"]]["pointDifference"], 6)
         self.assertEqual(teams[a2["id"]]["pointDifference"], -6)
         self.assertEqual(teams[a1["id"]]["points"], 3)
-        self.assertEqual(teams[a2["id"]]["points"], 1)
+        self.assertEqual(teams[a2["id"]]["points"], 0)
 
         # Group B completes -> both semifinal placeholders are filled with cross pairings.
         status, body, _ = self._score(tid, match_b["id"], "21-11", b1["id"])
@@ -2087,7 +2087,7 @@ class NewBugListFixesTests(FixBase):
         self.assertEqual(stats2["matchesLost"], 0)
         self.assertEqual(stats2["matchesWon"], 1)
         self.assertEqual(stats2["points"], 3)
-        self.assertEqual(stats1["points"], 1)
+        self.assertEqual(stats1["points"], 0)
         self.assertEqual(stats1["pointDifference"], -9)
         self.assertEqual(stats2["pointDifference"], 9)
 
@@ -2098,6 +2098,52 @@ class NewBugListFixesTests(FixBase):
         detail = self._detail(tid)
         stored = next(m for m in detail["matches"] if m["id"] == mid)
         self.assertEqual(stored["score"], "10-21,21-15,17-21")
+
+    def test_standings_win_three_lose_zero_and_head_to_head_tiebreak(self):
+        tournament = self.create_tournament(
+            self.club_id,
+            self.headers,
+            name="Giải điểm 3-0 và đối đầu",
+            groupCount=1,
+        )
+        tid = tournament["id"]
+        detail = self._detail(tid)
+        group_id = detail["groups"][0]["id"]
+        team_a = self._add_guest_team(tid, group_id, "A")
+        team_b = self._add_guest_team(tid, group_id, "B")
+        team_c = self._add_guest_team(tid, group_id, "C")
+        match_ac = self._add_group_match(tid, group_id, team_a["id"], team_c["id"])
+        match_ba = self._add_group_match(tid, group_id, team_b["id"], team_a["id"])
+        match_cb = self._add_group_match(tid, group_id, team_c["id"], team_b["id"])
+        self._start(tid)
+
+        status, body, _ = self._score(tid, match_ac["id"], "21-15", team_a["id"])
+        self.assertEqual(status, 200, body)
+        detail = self._detail(tid)
+        stats = {t["id"]: t for t in detail["teams"]}
+        self.assertEqual(stats[team_a["id"]]["points"], 3)
+        self.assertEqual(stats[team_c["id"]]["points"], 0)
+
+        status, body, _ = self._score(tid, match_ba["id"], "21-17", team_b["id"])
+        self.assertEqual(status, 200, body)
+        status, body, _ = self._score(tid, match_cb["id"], "21-19", team_c["id"])
+        self.assertEqual(status, 200, body)
+
+        detail = self._detail(tid)
+        stats = {t["id"]: t for t in detail["teams"]}
+        for team in (team_a, team_b, team_c):
+            row = stats[team["id"]]
+            self.assertEqual(row["points"], 3)
+            self.assertEqual(row["matchesWon"], 1)
+            self.assertEqual(row["matchesLost"], 1)
+        self.assertEqual(stats[team_a["id"]]["pointDifference"], 2)
+        self.assertEqual(stats[team_b["id"]]["pointDifference"], 2)
+        self.assertEqual(stats[team_c["id"]]["pointDifference"], -4)
+
+        # A and B are level on points and point difference; B beat A head-to-head.
+        final = next(m for m in detail["matches"] if m["stage"] == "final")
+        self.assertEqual(final["team1Id"], team_b["id"])
+        self.assertEqual(final["team2Id"], team_a["id"])
 
     def test_category_level_accepts_numeric_ranks_and_rejects_too_long(self):
         status, tournament, _ = self.api(

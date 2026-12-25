@@ -948,7 +948,7 @@ class LiveFinalizeTests(LiveBase):
         self.assertEqual(team_rows[t1["id"]]["points"], 3)
         self.assertEqual(team_rows[t1["id"]]["matchesWon"], 1)
         self.assertEqual(team_rows[t1["id"]]["matchesPlayed"], 1)
-        self.assertEqual(team_rows[t2["id"]]["points"], 1)
+        self.assertEqual(team_rows[t2["id"]]["points"], 0)
         self.assertEqual(team_rows[t2["id"]]["matchesLost"], 1)
         self.assertEqual(team_rows[t1["id"]]["pointDifference"], 2)
 

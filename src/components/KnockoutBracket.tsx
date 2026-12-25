@@ -6,6 +6,7 @@ import {
   TournamentMatch,
 } from '../types/index.ts';
 import { Trophy, Plus, Edit3, CheckCircle2, Clock, Award, GitBranch } from 'lucide-react';
+import { sortGroupStandings } from '../utils/standings.ts';
 
 export interface KnockoutMatchDraft {
   stage: 'group' | 'quarter_final' | 'semi_final' | 'final' | 'third_place';
@@ -338,16 +339,17 @@ export const KnockoutBracket: React.FC<KnockoutBracketProps> = ({
   // Projected top teams per group (for helpful empty-bracket previews)
   const projectedGroupQualifiers = useMemo(() => {
     return groups.map((g) => {
-      const sorted = teams
-        .filter((t) => t.groupId === g.id)
-        .sort((a, b) => b.points - a.points || b.pointDifference - a.pointDifference);
+      const sorted = sortGroupStandings(
+        teams.filter((t) => t.groupId === g.id),
+        matches
+      );
       return {
         groupName: g.name,
         first: sorted[0] || null,
         second: sorted[1] || null,
       };
     });
-  }, [groups, teams]);
+  }, [groups, teams, matches]);
 
   // Bracket depth derives from the actual number of qualified teams, not from raw team count.
   // group_stage_knockout sends 2 qualifiers per seated group; a single group of 2+ teams
@@ -654,13 +656,13 @@ export const KnockoutBracket: React.FC<KnockoutBracketProps> = ({
               </>
             )}
           </div>
-          {isTournamentScheduled && (
+          {isClubAdmin && isTournamentScheduled && (
             <p className="text-[11px] text-amber-300/90">
               Giải đấu chưa bắt đầu. Admin vẫn có thể xếp trận vào sân, phân công trọng tài và đặt giờ dự kiến;
               nhập kết quả và nút bắt đầu trận sẽ khả dụng sau khi bấm &quot;Bắt Đầu Giải&quot;.
             </p>
           )}
-          {isTournamentCompleted && (
+          {isClubAdmin && isTournamentCompleted && (
             <p className="text-[11px] text-emerald-300/90">
               Giải đấu đã kết thúc — chỉ có thể sửa tỉ số trận đấu, không thể thêm trận hoặc xếp lịch mới.
             </p>
