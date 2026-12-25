@@ -184,7 +184,7 @@ class MatchScheduleConflictTests(LiveBase):
                 "team1Id": t1,
                 "team2Id": t3,
                 "courtId": court_b,
-                "scheduledAt": "08:20",
+                "scheduledAt": "08:12",
             },
             headers=admin,
         )
@@ -202,7 +202,7 @@ class MatchScheduleConflictTests(LiveBase):
                 "team1Id": t3,
                 "team2Id": t4,
                 "courtId": court_a,
-                "scheduledAt": "08:30",
+                "scheduledAt": "08:10",
             },
             headers=admin,
         )
@@ -221,17 +221,17 @@ class MatchScheduleConflictTests(LiveBase):
         )
         self.assertEqual(second["courtId"], court_b)
 
-        # Same team after the window is allowed
+        # Same team once the minimum 10-minute gap is reached is allowed
         third = self.add_match(
             tid,
             admin,
             t1,
             t3,
             courtId=court_a,
-            scheduledAt="08:35",
+            scheduledAt="08:15",
             roundName="Bán kết",
         )
-        self.assertEqual(third["scheduledAt"], "08:35")
+        self.assertEqual(third["scheduledAt"], "08:15")
 
         # Invalid time rejected; invalid court rejected
         status, bad_time, _ = self.api(
@@ -304,7 +304,7 @@ class MatchScheduleConflictTests(LiveBase):
             body={"courtId": court_a, "scheduledAt": "10:00"},
             headers=admin,
         )
-        # Team 3 also plays third match at 08:35 on court A, 10:00 is fine.
+        # Team 3 also plays third match at 08:15 on court A, 10:00 is fine.
         self.assertEqual(status, 200, moved)
         self.assertEqual(moved["courtName"], "Sân A")
         self.assertEqual(moved["scheduledAt"], "10:00")
@@ -602,7 +602,7 @@ class RefereeScheduleConflictTests(LiveBase):
         status, reschedule_conflict, _ = self.api(
             "PUT",
             f"/api/tournaments/{tid}/matches/{match_male['id']}",
-            body={"scheduledAt": "12:10"},
+            body={"scheduledAt": "12:05"},
             headers=admin,
         )
         self.assertEqual(status, 400, reschedule_conflict)

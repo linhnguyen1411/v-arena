@@ -63,12 +63,12 @@ export const Footer: React.FC<FooterProps> = ({ activeClub, onGoHome }) => {
               Về {SITE.brandOwner}
             </a>
             <a
-              href={SITE.ownerLinks.utilities}
+              href={SITE.ownerLinks.life}
               target="_blank"
               rel="noopener noreferrer"
               className="text-slate-300 hover:text-emerald-400 transition whitespace-nowrap"
             >
-              Tiện ích số
+              Khám phá thêm
             </a>
             <a
               href={SITE.ownerLinks.zalo}

@@ -1014,7 +1014,7 @@ export const TournamentCourtBoard: React.FC<TournamentCourtBoardProps> = ({
 
                 <p className="text-[11px] text-slate-500">
                   Hệ thống tự kiểm tra: một đội không thể thi đấu đồng thời 2 sân và một sân không xếp 2 trận
-                  trùng giờ trong vòng 30 phút. Nếu vi phạm, thông báo lỗi sẽ hiện ngay tại đây.
+                  trùng giờ hoặc cách nhau dưới 10 phút. Nếu vi phạm, thông báo lỗi sẽ hiện ngay tại đây.
                 </p>
 
                 <div className="flex items-center justify-end gap-3 pt-2">

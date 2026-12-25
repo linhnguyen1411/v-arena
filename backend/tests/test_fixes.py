@@ -2252,13 +2252,13 @@ class NewBugListFixesTests(FixBase):
                 "roundName": "Vòng bảng",
                 "team1Id": mixed1["id"],
                 "team2Id": mixed2["id"],
-                "scheduledAt": "08:10",
+                "scheduledAt": "08:05",
             },
             headers=self.headers,
         )
         self.assertEqual(status, 201, mixed_match)
 
-        # Editing the mixed pair to reuse An at 08:10 conflicts with male pair at 08:00.
+        # Editing the mixed pair to reuse An at 08:05 conflicts with male pair at 08:00.
         status, body, _ = self.api(
             "PUT",
             f"/api/tournaments/{tid}/teams/{mixed1['id']}",

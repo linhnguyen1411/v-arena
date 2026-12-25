@@ -62,7 +62,7 @@ _TOURNAMENT_FORMATS = {"group_stage_knockout", "round_robin", "knockout"}
 _TOURNAMENT_MATCH_TYPES = {"doubles", "singles"}
 _MATCH_STAGES = {"group", "quarter_final", "semi_final", "final", "third_place"}
 MAX_TOURNAMENT_COURTS = 20
-MATCH_CONFLICT_WINDOW_MINUTES = 30
+MATCH_CONFLICT_WINDOW_MINUTES = 10
 _TIME_ONLY_PATTERN = re.compile(r"^(\d{1,2}):(\d{2})$")
 _LEADING_TIME_PATTERN = re.compile(r"^(\d{1,2}):(\d{2})(?=$|\s|[^\d])")
 

@@ -6689,7 +6689,7 @@ export const TournamentsView: React.FC = () => {
                 </div>
               </div>
               <p className="text-[11px] text-slate-500">
-                Giờ dự kiến theo định dạng 24h (HH:MM). Hệ thống tự chặn trùng đội hoặc trùng sân trong vòng 30 phút.
+                Giờ dự kiến theo định dạng 24h (HH:MM). Hệ thống tự chặn trùng đội hoặc trùng sân nếu cùng giờ hoặc cách nhau dưới 10 phút.
                 {tournamentCourts.length === 0 && ' Giải chưa có sân — thêm sân trong phần Sửa Giải.'}
               </p>
 
@@ -6879,7 +6879,7 @@ export const TournamentsView: React.FC = () => {
                 </p>
               )}
               <p className="text-[11px] text-slate-500">
-                Hệ thống tự chặn trùng đội hoặc trùng sân trong vòng 30 phút.
+                Hệ thống tự chặn trùng đội hoặc trùng sân nếu cùng giờ hoặc cách nhau dưới 10 phút.
               </p>
 
               {editingMatch.status === 'completed' && (
