@@ -339,6 +339,25 @@ export const TournamentLiveBoard: React.FC<TournamentLiveBoardProps> = ({
                     >
                       {court.name}
                     </h4>
+                    <div
+                      className={`mt-1.5 flex flex-wrap items-center gap-1.5 ${
+                        projection ? 'text-xs sm:text-sm' : 'text-[10px]'
+                      }`}
+                      data-testid={`live-court-match-counts-${court.id}`}
+                    >
+                      <span
+                        data-testid={`live-court-total-${court.id}`}
+                        className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 font-bold text-slate-300"
+                      >
+                        Tổng {courtMatches.length} trận
+                      </span>
+                      <span
+                        data-testid={`live-court-remaining-${court.id}`}
+                        className="px-1.5 py-0.5 rounded bg-amber-500/10 border border-amber-500/30 font-bold text-amber-300"
+                      >
+                        Còn lại {pending.length} trận
+                      </span>
+                    </div>
                   </div>
                   {isLive ? (
                     <span

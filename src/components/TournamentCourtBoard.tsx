@@ -32,7 +32,7 @@ export interface CourtAssignmentInput {
   refereeId: number | null;
 }
 
-const COURT_PENDING_PREVIEW_LIMIT = 4;
+const COURT_PENDING_PREVIEW_LIMIT = 2;
 
 interface TournamentCourtBoardProps {
   clubId: number;
@@ -591,6 +591,23 @@ export const TournamentCourtBoard: React.FC<TournamentCourtBoardProps> = ({
                       <h4 className="text-base font-extrabold text-white truncate" title={court.name}>
                         {court.name}
                       </h4>
+                      <div
+                        className="mt-1.5 flex flex-wrap items-center gap-1.5"
+                        data-testid={`court-match-counts-${court.id}`}
+                      >
+                        <span
+                          data-testid={`court-total-${court.id}`}
+                          className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] font-bold text-slate-300"
+                        >
+                          Tổng {courtMatches.length} trận
+                        </span>
+                        <span
+                          data-testid={`court-remaining-${court.id}`}
+                          className="px-1.5 py-0.5 rounded bg-amber-500/10 border border-amber-500/30 text-[10px] font-bold text-amber-300"
+                        >
+                          Còn lại {pending.length} trận
+                        </span>
+                      </div>
                     </div>
                     {isLive ? (
                       <span className="shrink-0 px-2 py-0.5 rounded-full text-[10px] font-black bg-rose-500/20 text-rose-300 border border-rose-500/40 inline-flex items-center gap-1">
