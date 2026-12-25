@@ -127,6 +127,8 @@ function validateCourtRows(rows: Array<{ id?: number; name: string }>): string |
   return null;
 }
 
+const MATCH_CONFLICT_WINDOW_MINUTES = 10;
+
 interface ScheduleConflict {
   kind: 'court' | 'team' | 'player' | 'referee';
   message: string;
@@ -181,7 +183,7 @@ function computeMatchConflicts(
     for (let j = i + 1; j < items.length; j += 1) {
       const a = items[i];
       const b = items[j];
-      if (Math.abs(a.start - b.start) >= 30) continue;
+      if (Math.abs(a.start - b.start) >= MATCH_CONFLICT_WINDOW_MINUTES) continue;
       const aTeams = [a.match.team1Id, a.match.team2Id].filter((v): v is number => v != null);
       const bTeams = [b.match.team1Id, b.match.team2Id].filter((v): v is number => v != null);
       const shared = aTeams.find((id) => bTeams.includes(id));
