@@ -39,23 +39,26 @@ class ClubOut(ORMModel):
     admin_username: str | None = None
     admin_uid: str | None = None
     data_class: str = "real"
+    is_public: bool = False
     created_at: datetime
 
 
 class ClubPublicOut(ORMModel):
-    """Public club fields safe to expose without authentication (no phone/admin data)."""
+    """Public club fields safe to expose without authentication (no admin data)."""
 
     id: int
     name: str
     slug: str
     description: str | None = None
     location: str | None = None
+    phone: str | None = None
     logo_url: str | None = None
     default_loss_fee_per_player: int
     currency: str
     sport: str = "Cầu lông"
     region: str = ""
     data_class: str = "real"
+    is_public: bool = False
     created_at: datetime
 
 
@@ -142,6 +145,38 @@ class TournamentCourtInput(InputModel):
     name: str
 
 
+class TournamentCategoryOut(ORMModel):
+    id: int
+    tournament_id: int
+    name: str
+    format: str
+    match_type: str
+    pair_gender: str = ""
+    level: str = ""
+    status: str
+    champion_team: str | None = None
+    runner_up_team: str | None = None
+    third_place_team: str | None = None
+    live_rules: dict | None = None
+    auto_advance_knockout: bool = True
+    has_third_place_match: bool = False
+    order_index: int = 0
+    created_at: datetime
+
+
+class TournamentCategoryInput(InputModel):
+    id: int | None = None
+    name: str = ""
+    format: str | None = None
+    match_type: str | None = None
+    pair_gender: str | None = None
+    level: str | None = None
+    group_count: int | None = None
+    live_rules: dict | None = None
+    auto_advance_knockout: bool | None = None
+    has_third_place_match: bool | None = None
+
+
 class TournamentOut(ORMModel):
     id: int
     club_id: int
@@ -160,13 +195,16 @@ class TournamentOut(ORMModel):
     rules_note: str | None = None
     live_rules: dict | None = None
     auto_advance_knockout: bool = True
+    has_third_place_match: bool = False
     courts: list[TournamentCourtOut] = Field(default_factory=list)
+    categories: list[TournamentCategoryOut] = Field(default_factory=list)
     created_at: datetime
 
 
 class TournamentGroupOut(ORMModel):
     id: int
     tournament_id: int
+    category_id: int | None = None
     name: str
     created_at: datetime
 
@@ -174,6 +212,7 @@ class TournamentGroupOut(ORMModel):
 class TournamentTeamOut(ORMModel):
     id: int
     tournament_id: int
+    category_id: int | None = None
     group_id: int | None = None
     name: str
     player1_id: int | None = None
@@ -197,6 +236,7 @@ class TournamentTeamOut(ORMModel):
 class TournamentMatchOut(ORMModel):
     id: int
     tournament_id: int
+    category_id: int | None = None
     group_id: int | None = None
     stage: str
     round_name: str
@@ -290,6 +330,7 @@ class ClubUpdate(InputModel):
     region: str | None = None
     default_loss_fee_per_player: int | None = None
     view_password: str | None = None
+    is_public: bool | None = None
 
 
 class ClubLogin(InputModel):
@@ -374,7 +415,9 @@ class TournamentCreate(InputModel):
     group_count: int = 2
     live_rules: dict | None = None
     auto_advance_knockout: bool = True
+    has_third_place_match: bool = False
     courts: list[TournamentCourtInput | str] | None = None
+    categories: list[TournamentCategoryInput] | None = None
 
 
 class TournamentUpdate(InputModel):
@@ -390,11 +433,13 @@ class TournamentUpdate(InputModel):
     group_count: int | None = None
     live_rules: dict | None = None
     auto_advance_knockout: bool | None = None
+    has_third_place_match: bool | None = None
     courts: list[TournamentCourtInput | str] | None = None
 
 
 class TournamentTeamCreate(InputModel):
     name: str
+    category_id: int | None = None
     group_id: int | None = None
     player1_id: int | None = None
     player2_id: int | None = None
@@ -405,7 +450,21 @@ class TournamentTeamCreate(InputModel):
     is_pending: bool = False
 
 
+class TournamentTeamUpdate(InputModel):
+    name: str | None = None
+    category_id: int | None = None
+    group_id: int | None = None
+    player1_id: int | None = None
+    player2_id: int | None = None
+    player1_name: str | None = Field(default=None, max_length=200)
+    player2_name: str | None = Field(default=None, max_length=200)
+    level: str | None = None
+    gender: str | None = None
+    is_pending: bool | None = None
+
+
 class TournamentMatchCreate(InputModel):
+    category_id: int | None = None
     group_id: int | None = None
     stage: str = "group"
     round_name: str = "Vòng bảng"
@@ -417,6 +476,7 @@ class TournamentMatchCreate(InputModel):
 
 
 class TournamentMatchUpdate(InputModel):
+    category_id: int | None = None
     group_id: int | None = None
     stage: str | None = None
     round_name: str | None = None

@@ -110,8 +110,10 @@ function AppContent() {
   }, []);
 
   const hasRefereeSession = Boolean(getRefereeSession());
-  const isClubUnlocked = !activeClub || hasViewAccessToClub(activeClub.id);
   const isClubAdmin = activeClub ? isAdminOfClub(activeClub.id) : false;
+  const hasClubViewAccess = activeClub ? hasViewAccessToClub(activeClub.id) : false;
+  const isPublicPreview = Boolean(activeClub?.isPublic) && !hasClubViewAccess && !isClubAdmin;
+  const isClubUnlocked = !activeClub || hasClubViewAccess || isClubAdmin || isPublicPreview;
   const activeRefereeBypassError =
     activeClub && refereeBypassError?.clubId === activeClub.id
       ? refereeBypassError.message
@@ -159,6 +161,12 @@ function AppContent() {
       hasTournamentParam = Boolean(params.get('tournament'));
     } catch {
       // Ignore URL access errors.
+    }
+
+    if (isPublicPreview) {
+      setResolvingClubTab(false);
+      applyTab('tournaments');
+      return;
     }
 
     if (explicitTab && explicitTab !== 'tournaments') {
@@ -216,7 +224,7 @@ function AppContent() {
     return () => {
       cancelled = true;
     };
-  }, [loading, isSuperAdminRoute, activeClub?.id, activeClub?.slug, isClubUnlocked, isClubAdmin]);
+  }, [loading, isSuperAdminRoute, activeClub?.id, activeClub?.slug, isClubUnlocked, isClubAdmin, isPublicPreview]);
 
   useEffect(() => {
     // When switching to another /ten-clb, always show the password popup if not unlocked yet
@@ -522,6 +530,7 @@ function AppContent() {
             setCurrentTab={handleSelectTab}
             onOpenNewClubModal={() => setIsNewClubModalOpen(true)}
             onOpenAdminLoginModal={() => setIsAdminLoginModalOpen(true)}
+            publicPreview={isPublicPreview}
           />
 
           {hasRefereeSession && (
@@ -548,7 +557,11 @@ function AppContent() {
           )}
 
           <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-8 pb-24 md:pb-8">
-            <LiveScoresBanner clubId={activeClub.id} clubSlug={activeClub.slug} />
+            <LiveScoresBanner
+              clubId={activeClub.id}
+              clubSlug={activeClub.slug}
+              publicAccess={Boolean(activeClub.isPublic)}
+            />
             <BirthdayBanner />
             {resolvingClubTab ? (
               <div className="flex items-center justify-center py-20">

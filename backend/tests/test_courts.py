@@ -456,6 +456,188 @@ class LiveCourtTests(LiveBase):
         )
 
 
+class RefereeScheduleConflictTests(LiveBase):
+    def test_referee_same_time_conflict_and_workspace_category(self):
+        club, admin = self.make_club(suffix="refconf")
+        status, tournament, _ = self.api(
+            "POST",
+            f"/api/clubs/{club['id']}/tournaments",
+            body={
+                "name": "Giải trùng trọng tài",
+                "startDate": "2026-01-01",
+                "endDate": "2026-01-02",
+                "courts": [{"name": "Sân A"}, {"name": "Sân B"}],
+                "categories": [
+                    {
+                        "name": "Đôi nam",
+                        "format": "knockout",
+                        "matchType": "doubles",
+                        "pairGender": "male",
+                        "groupCount": 1,
+                    },
+                    {
+                        "name": "Đôi nam nữ",
+                        "format": "knockout",
+                        "matchType": "doubles",
+                        "pairGender": "mixed",
+                        "groupCount": 1,
+                    },
+                ],
+            },
+            headers=admin,
+        )
+        self.assertEqual(status, 201, tournament)
+        tid = tournament["id"]
+        court_a = tournament["courts"][0]["id"]
+        court_b = tournament["courts"][1]["id"]
+        self.start_tournament(tid, admin)
+
+        status, detail, _ = self.api("GET", f"/api/tournaments/{tid}", headers=admin)
+        self.assertEqual(status, 200, detail)
+        male_cat = next(c for c in detail["categories"] if c["name"] == "Đôi nam")
+        mixed_cat = next(c for c in detail["categories"] if c["name"] == "Đôi nam nữ")
+        male_group = next(g for g in detail["groups"] if g["categoryId"] == male_cat["id"])
+        mixed_group = next(g for g in detail["groups"] if g["categoryId"] == mixed_cat["id"])
+
+        def make_guest_team(name, category_id, group_id):
+            status, team, _ = self.api(
+                "POST",
+                f"/api/tournaments/{tid}/teams",
+                body={
+                    "name": name,
+                    "categoryId": category_id,
+                    "groupId": group_id,
+                    "player1Name": f"{name} 1",
+                    "player2Name": f"{name} 2",
+                },
+                headers=admin,
+            )
+            self.assertEqual(status, 201, team)
+            return team
+
+        male_a = make_guest_team("Nam A", male_cat["id"], male_group["id"])
+        male_b = make_guest_team("Nam B", male_cat["id"], male_group["id"])
+        mixed_a = make_guest_team("Nam Nữ A", mixed_cat["id"], mixed_group["id"])
+        mixed_b = make_guest_team("Nam Nữ B", mixed_cat["id"], mixed_group["id"])
+
+        match_male = self.add_match(
+            tid,
+            admin,
+            male_a["id"],
+            male_b["id"],
+            categoryId=male_cat["id"],
+            groupId=male_group["id"],
+            stage="group",
+            roundName="Bảng A - Lượt 1",
+            courtId=court_a,
+            scheduledAt="08:00",
+        )
+        match_mixed = self.add_match(
+            tid,
+            admin,
+            mixed_a["id"],
+            mixed_b["id"],
+            categoryId=mixed_cat["id"],
+            groupId=mixed_group["id"],
+            stage="group",
+            roundName="Bảng A - Lượt 1",
+            courtId=court_b,
+            scheduledAt="08:00",
+        )
+
+        status, invite, _ = self.api(
+            "POST", f"/api/tournaments/{tid}/referee-invite", headers=admin
+        )
+        self.assertEqual(status, 200, invite)
+        phone = "09" + str(uuid.uuid4().int)[:8]
+        status, reg, _ = self.api(
+            "POST",
+            "/api/referee/register",
+            body={
+                "fullName": "Trọng Tài Trùng Giờ",
+                "phone": phone,
+                "password": "Secret123",
+                "inviteToken": invite["token"],
+            },
+        )
+        self.assertEqual(status, 201, reg)
+        referee_id = reg["referee"]["id"]
+        referee_headers = {"X-Referee-Session": reg["token"]}
+
+        # First assignment succeeds, second match at the same time is blocked.
+        status, first_assign, _ = self.api(
+            "PUT",
+            f"/api/tournaments/{tid}/matches/{match_male['id']}/referee",
+            body={"refereeId": referee_id},
+            headers=admin,
+        )
+        self.assertEqual(status, 200, first_assign)
+        status, conflict_assign, _ = self.api(
+            "PUT",
+            f"/api/tournaments/{tid}/matches/{match_mixed['id']}/referee",
+            body={"refereeId": referee_id},
+            headers=admin,
+        )
+        self.assertEqual(status, 400, conflict_assign)
+        self.assertIn("Trùng trọng tài", conflict_assign["error"])
+        self.assertIn("Trọng Tài Trùng Giờ", conflict_assign["error"])
+
+        # Moving the second match away allows assigning the same referee.
+        status, moved, _ = self.api(
+            "PUT",
+            f"/api/tournaments/{tid}/matches/{match_mixed['id']}",
+            body={"scheduledAt": "12:00"},
+            headers=admin,
+        )
+        self.assertEqual(status, 200, moved)
+        status, second_assign, _ = self.api(
+            "PUT",
+            f"/api/tournaments/{tid}/matches/{match_mixed['id']}/referee",
+            body={"refereeId": referee_id},
+            headers=admin,
+        )
+        self.assertEqual(status, 200, second_assign)
+
+        # Rescheduling one match into the other's time is blocked for the referee.
+        status, reschedule_conflict, _ = self.api(
+            "PUT",
+            f"/api/tournaments/{tid}/matches/{match_male['id']}",
+            body={"scheduledAt": "12:10"},
+            headers=admin,
+        )
+        self.assertEqual(status, 400, reschedule_conflict)
+        self.assertIn("Trùng trọng tài", reschedule_conflict["error"])
+        self.assertIn("Trọng Tài Trùng Giờ", reschedule_conflict["error"])
+
+        # Referee workspace includes the category for each match card.
+        status, workspace, _ = self.api(
+            "GET", f"/api/referee/tournaments/{tid}", headers=referee_headers
+        )
+        self.assertEqual(status, 200, workspace)
+        ws_matches = {row["id"]: row for row in workspace["matches"]}
+        self.assertEqual(ws_matches[match_male["id"]]["categoryId"], male_cat["id"])
+        self.assertEqual(ws_matches[match_male["id"]]["categoryName"], "Đôi nam")
+        self.assertEqual(ws_matches[match_mixed["id"]]["categoryId"], mixed_cat["id"])
+        self.assertEqual(ws_matches[match_mixed["id"]]["categoryName"], "Đôi nam nữ")
+        self.assertEqual(ws_matches[match_male["id"]]["groupName"], male_group["name"])
+
+        # Completed matches no longer block the referee from another match.
+        status, scored, _ = self.api(
+            "PUT",
+            f"/api/tournaments/{tid}/matches/{match_male['id']}",
+            body={"score": "21-15", "winnerTeamId": male_a["id"]},
+            headers=admin,
+        )
+        self.assertEqual(status, 200, scored)
+        status, parallel, _ = self.api(
+            "PUT",
+            f"/api/tournaments/{tid}/matches/{match_mixed['id']}",
+            body={"scheduledAt": "08:00"},
+            headers=admin,
+        )
+        self.assertEqual(status, 200, parallel)
+
+
 class PreStartPreparationTests(LiveBase):
     def test_future_tournament_allows_prep_and_blocks_play(self):
         suffix = uuid.uuid4().hex[:6]

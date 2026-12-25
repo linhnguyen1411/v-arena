@@ -50,12 +50,21 @@ def _run_light_migrations() -> None:
                     "BOOLEAN NOT NULL DEFAULT 1"
                 )
             )
+        if "has_third_place_match" not in tournament_columns:
+            conn.execute(
+                text(
+                    "ALTER TABLE tournaments ADD COLUMN has_third_place_match "
+                    "BOOLEAN NOT NULL DEFAULT 0"
+                )
+            )
 
         tournament_match_columns = {
             column["name"] for column in inspect(conn).get_columns("tournament_matches")
         }
         if "court_id" not in tournament_match_columns:
             conn.execute(text("ALTER TABLE tournament_matches ADD COLUMN court_id INTEGER"))
+        if "category_id" not in tournament_match_columns:
+            conn.execute(text("ALTER TABLE tournament_matches ADD COLUMN category_id INTEGER"))
 
         team_columns = {column["name"] for column in inspect(conn).get_columns("tournament_teams")}
         for column in ("player1_name", "player2_name"):
@@ -67,6 +76,12 @@ def _run_light_migrations() -> None:
             conn.execute(text("ALTER TABLE tournament_teams ADD COLUMN gender VARCHAR(20) NOT NULL DEFAULT ''"))
         if "is_pending" not in team_columns:
             conn.execute(text("ALTER TABLE tournament_teams ADD COLUMN is_pending BOOLEAN NOT NULL DEFAULT 0"))
+        if "category_id" not in team_columns:
+            conn.execute(text("ALTER TABLE tournament_teams ADD COLUMN category_id INTEGER"))
+
+        group_columns = {column["name"] for column in inspect(conn).get_columns("tournament_groups")}
+        if "category_id" not in group_columns:
+            conn.execute(text("ALTER TABLE tournament_groups ADD COLUMN category_id INTEGER"))
 
         member_columns = {column["name"] for column in inspect(conn).get_columns("members")}
         if "level" not in member_columns:
@@ -85,6 +100,64 @@ def _run_light_migrations() -> None:
             )
         if "region" not in club_columns:
             conn.execute(text("ALTER TABLE clubs ADD COLUMN region VARCHAR(120) NOT NULL DEFAULT ''"))
+        if "is_public" not in club_columns:
+            conn.execute(
+                text("ALTER TABLE clubs ADD COLUMN is_public BOOLEAN NOT NULL DEFAULT 0")
+            )
+
+        # Backfill one default category per tournament and link legacy rows.
+        tournament_rows = conn.execute(
+            text(
+                "SELECT id, format, match_type, status, live_rules_json, "
+                "auto_advance_knockout, has_third_place_match, champion_team, "
+                "runner_up_team, third_place_team FROM tournaments"
+            )
+        ).all()
+        for row in tournament_rows:
+            tid = row[0]
+            existing = conn.execute(
+                text("SELECT id FROM tournament_categories WHERE tournament_id = :tid ORDER BY id LIMIT 1"),
+                {"tid": tid},
+            ).first()
+            if existing is None:
+                category_status = "completed" if (row[3] or "") == "completed" else "ongoing"
+                conn.execute(
+                    text(
+                        "INSERT INTO tournament_categories "
+                        "(tournament_id, name, format, match_type, pair_gender, level, status, "
+                        "champion_team, runner_up_team, third_place_team, live_rules_json, "
+                        "auto_advance_knockout, has_third_place_match, order_index, created_at) "
+                        "VALUES (:tid, :name, :format, :match_type, '', '', :status, "
+                        ":champion, :runner_up, :third_place, :rules, :auto_advance, "
+                        ":has_third, 0, CURRENT_TIMESTAMP)"
+                    ),
+                    {
+                        "tid": tid,
+                        "name": "Nội dung chính",
+                        "format": row[1] or "group_stage_knockout",
+                        "match_type": row[2] or "doubles",
+                        "status": category_status,
+                        "champion": row[7] or "Chờ xác định",
+                        "runner_up": row[8] or "Chờ xác định",
+                        "third_place": row[9] or "Chờ xác định",
+                        "rules": row[4],
+                        "auto_advance": 1 if row[5] is None else int(bool(row[5])),
+                        "has_third": 1 if row[6] is None else int(bool(row[6])),
+                    },
+                )
+                existing = conn.execute(
+                    text("SELECT id FROM tournament_categories WHERE tournament_id = :tid ORDER BY id LIMIT 1"),
+                    {"tid": tid},
+                ).first()
+            category_id = existing[0]
+            for table in ("tournament_groups", "tournament_teams", "tournament_matches"):
+                conn.execute(
+                    text(
+                        f"UPDATE {table} SET category_id = :cid "
+                        "WHERE tournament_id = :tid AND category_id IS NULL"
+                    ),
+                    {"cid": category_id, "tid": tid},
+                )
 
         live_columns = {column["name"] for column in inspect(conn).get_columns("live_matches")}
         if "controller_referee_account_id" not in live_columns:

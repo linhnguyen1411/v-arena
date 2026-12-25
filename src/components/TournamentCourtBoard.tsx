@@ -55,6 +55,7 @@ interface TournamentCourtBoardProps {
   onClearLiveError: (matchId: number) => void;
   onConfigureCourts: () => void;
   onGoToSchedule?: () => void;
+  categoryNameFor?: (categoryId?: number | null) => string;
 }
 
 interface AssignTargetState {
@@ -132,6 +133,7 @@ export const TournamentCourtBoard: React.FC<TournamentCourtBoardProps> = ({
   onClearLiveError,
   onConfigureCourts,
   onGoToSchedule,
+  categoryNameFor,
 }) => {
   const [assignTarget, setAssignTarget] = useState<AssignTargetState | null>(null);
   const [assignError, setAssignError] = useState<string | null>(null);
@@ -141,6 +143,16 @@ export const TournamentCourtBoard: React.FC<TournamentCourtBoardProps> = ({
   const teamName = (teamId: number | null, fallback: string): string => {
     if (!teamId) return fallback;
     return teams.find((team) => team.id === teamId)?.name || fallback;
+  };
+
+  const renderCategoryBadge = (categoryId?: number | null) => {
+    const name = categoryNameFor?.(categoryId);
+    if (!name) return null;
+    return (
+      <span className="shrink-0 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-bold">
+        {name}
+      </span>
+    );
   };
 
   const pendingMatches = useMemo(
@@ -370,7 +382,10 @@ export const TournamentCourtBoard: React.FC<TournamentCourtBoardProps> = ({
         data-testid={`court-live-${court.id}`}
       >
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[11px] font-bold text-rose-200 truncate">{match.roundName}</span>
+          <span className="flex items-center gap-1.5 min-w-0">
+            <span className="text-[11px] font-bold text-rose-200 truncate">{match.roundName}</span>
+            {renderCategoryBadge(match.categoryId)}
+          </span>
           <span className="shrink-0 px-2 py-0.5 rounded text-[10px] font-black bg-rose-500/20 text-rose-300 border border-rose-500/40 inline-flex items-center gap-1 animate-pulse">
             <Radio className="w-3 h-3" />
             ĐANG THI ĐẤU
@@ -613,7 +628,10 @@ export const TournamentCourtBoard: React.FC<TournamentCourtBoardProps> = ({
                           </span>
                         </div>
                         <div>
-                          <p className="text-[11px] font-bold text-emerald-400">{nextMatch.roundName}</p>
+                          <p className="text-[11px] font-bold text-emerald-400 flex items-center gap-1.5 flex-wrap">
+                            <span>{nextMatch.roundName}</span>
+                            {renderCategoryBadge(nextMatch.categoryId)}
+                          </p>
                           <p className="text-sm font-extrabold text-white break-words mt-0.5">
                             {teamName(nextMatch.team1Id, 'Chờ xác định')}{' '}
                             <span className="text-slate-500 font-bold">vs</span>{' '}
@@ -684,7 +702,10 @@ export const TournamentCourtBoard: React.FC<TournamentCourtBoardProps> = ({
                               className="rounded-lg border border-slate-800 bg-slate-900/60 px-2.5 py-2 space-y-1.5"
                             >
                               <div className="flex items-center justify-between gap-2 text-[11px]">
-                                <span className="font-bold text-slate-300 truncate">{match.roundName}</span>
+                                <span className="flex items-center gap-1.5 min-w-0">
+                                  <span className="font-bold text-slate-300 truncate">{match.roundName}</span>
+                                  {renderCategoryBadge(match.categoryId)}
+                                </span>
                                 <span className="font-mono text-slate-400 shrink-0">
                                   {matchTimeLabel(match.scheduledAt) || 'Chưa xếp giờ'}
                                 </span>
@@ -818,6 +839,7 @@ export const TournamentCourtBoard: React.FC<TournamentCourtBoardProps> = ({
                       <div className="min-w-0 space-y-0.5">
                         <div className="flex items-center gap-2 flex-wrap text-[11px]">
                           <span className="font-bold text-emerald-400">{match.roundName}</span>
+                          {renderCategoryBadge(match.categoryId)}
                           {live?.status === 'live' && (
                             <span className="px-1.5 py-0.5 rounded text-[10px] font-black bg-rose-500/20 text-rose-300 border border-rose-500/40 inline-flex items-center gap-1">
                               <Radio className="w-2.5 h-2.5 animate-pulse" />

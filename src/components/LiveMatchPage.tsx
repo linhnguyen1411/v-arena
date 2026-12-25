@@ -121,7 +121,9 @@ export const LiveMatchPage: React.FC<LiveMatchPageProps> = ({ liveId }) => {
   }, []);
 
   const streamHeaders = useMemo(() => (usedToken ? getAuthHeaders(usedToken) : {}), [usedToken]);
-  const shouldStream = Boolean(snapshot && !revokedMessage && !expiredMessage);
+  const shouldStream = Boolean(
+    snapshot && snapshot.status === 'live' && !revokedMessage && !expiredMessage
+  );
   const streamUrl = shouldStream ? `/api/live/${liveId}/stream` : null;
 
   const stream = useLiveStream({
@@ -357,22 +359,24 @@ export const LiveMatchPage: React.FC<LiveMatchPageProps> = ({ liveId }) => {
 
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
           <span className="font-semibold text-slate-300">{rules.label}</span>
-          <span
-            className={`inline-flex items-center gap-1.5 rounded-full px-2 py-1 text-[11px] font-bold border ${
-              connectionLive
-                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                : 'border-amber-500/30 bg-amber-500/10 text-amber-300'
-            }`}
-            data-testid="live-connection"
-            data-status={connectionLive ? 'live' : connectionState}
-          >
-            {connectionLive ? <Wifi className="w-3.5 h-3.5" /> : <WifiOff className="w-3.5 h-3.5" />}
-            {connectionLive
-              ? 'Kênh trực tiếp đang mở'
-              : connectionState === 'offline'
-                ? 'Mất mạng'
-                : 'Đang kết nối lại'}
-          </span>
+          {isLiveStatus && !revokedMessage && !expiredMessage && (
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-full px-2 py-1 text-[11px] font-bold border ${
+                connectionLive
+                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                  : 'border-amber-500/30 bg-amber-500/10 text-amber-300'
+              }`}
+              data-testid="live-connection"
+              data-status={connectionLive ? 'live' : connectionState}
+            >
+              {connectionLive ? <Wifi className="w-3.5 h-3.5" /> : <WifiOff className="w-3.5 h-3.5" />}
+              {connectionLive
+                ? 'Kênh trực tiếp đang mở'
+                : connectionState === 'offline'
+                  ? 'Mất mạng'
+                  : 'Đang kết nối lại'}
+            </span>
+          )}
         </div>
 
         <section className="rounded-3xl border border-slate-800 bg-gradient-to-b from-slate-900 to-slate-950 p-4 sm:p-6 shadow-2xl">

@@ -82,8 +82,8 @@ export const NewClubModal: React.FC<NewClubModalProps> = ({ isOpen, onClose }) =
       const { club, adminToken } = await api.createClub(payload);
 
       setClubAdminSession(club.id, club.adminUsername || payload.adminUsername, adminToken);
-      await refreshClubs();
       setActiveClub(club, true);
+      await refreshClubs();
 
       setSuccessMsg(`Đã tạo CLB "${club.name}" — bạn đã được đăng nhập Admin.`);
       setTimeout(() => {

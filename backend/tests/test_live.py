@@ -720,6 +720,62 @@ class LivePermissionsTests(LiveBase):
         self.assertEqual(actions[1], ("TT B", "increment", 2))
         self.assertEqual(actions[2][0], "Admin: " + club["adminUsername"])
 
+    def test_public_club_live_lists_allow_anonymous_and_private_block(self):
+        club, admin = self.make_club(suffix="pubread")
+        tournament = self.make_tournament(
+            club["id"],
+            admin,
+            format="knockout",
+            liveRules={
+                "scoringMode": "points",
+                "pointsToWin": 3,
+                "winBy": 1,
+                "setsToWin": 1,
+                "cap": None,
+            },
+        )
+        tid = tournament["id"]
+        self.start_tournament(tid, admin)
+        t1 = self.add_team(tid, admin, "Đội Công Khai A")
+        t2 = self.add_team(tid, admin, "Đội Công Khai B")
+        match = self.add_match(tid, admin, t1["id"], t2["id"])
+        session = self.create_tournament_live(club["id"], admin, match["id"])
+        live_id = session["live"]["id"]
+        status, scored, _ = self.post_event(live_id, admin, "increment", 1, event_id="pub-1")
+        self.assertEqual(status, 200, scored)
+        self.assertEqual(scored["score"]["team1"], 1)
+
+        # Private club: anonymous live list requests stay blocked.
+        status, body, _ = self.api("GET", f"/api/clubs/{club['id']}/live")
+        self.assertEqual(status, 401, body)
+        status, body, _ = self.api("GET", f"/api/tournaments/{tid}/live")
+        self.assertEqual(status, 401, body)
+
+        # Public club: anonymous viewers get the persisted live match and score.
+        status, updated, _ = self.api(
+            "PUT", f"/api/clubs/{club['id']}", body={"isPublic": True}, headers=admin
+        )
+        self.assertEqual(status, 200, updated)
+        status, club_live, _ = self.api("GET", f"/api/clubs/{club['id']}/live")
+        self.assertEqual(status, 200, club_live)
+        row = next(r for r in club_live["liveMatches"] if r["id"] == live_id)
+        self.assertEqual(row["tournamentMatchId"], match["id"])
+        self.assertEqual(row["score"]["team1"], 1)
+        self.assertEqual(row["score"]["team2"], 0)
+        status, tourney_live, _ = self.api("GET", f"/api/tournaments/{tid}/live")
+        self.assertEqual(status, 200, tourney_live)
+        self.assertIn(live_id, [r["id"] for r in tourney_live["liveMatches"]])
+
+        # Turning the club private again closes anonymous live reads.
+        status, updated, _ = self.api(
+            "PUT", f"/api/clubs/{club['id']}", body={"isPublic": False}, headers=admin
+        )
+        self.assertEqual(status, 200, updated)
+        status, body, _ = self.api("GET", f"/api/clubs/{club['id']}/live")
+        self.assertEqual(status, 401, body)
+        status, body, _ = self.api("GET", f"/api/tournaments/{tid}/live")
+        self.assertEqual(status, 401, body)
+
     def test_public_toggle_cancel_and_lists(self):
         club, admin = self.make_club(suffix="public01")
         view = self.view_headers(club)
@@ -821,6 +877,8 @@ class LiveFinalizeTests(LiveBase):
         ref = self.referee_headers(session)
         self.assertEqual(session["live"]["rules"]["pointsToWin"], 3)
 
+        status, body, _ = self.post_event(live_id, ref, "increment", 2)
+        self.assertEqual(status, 200, body)
         for _ in range(3):
             status, body, _ = self.post_event(live_id, ref, "increment", 1)
             self.assertEqual(status, 200, body)
@@ -844,10 +902,13 @@ class LiveFinalizeTests(LiveBase):
             "POST", f"/api/live/{live_id}/finalize", body={}, headers=ref
         )
         self.assertEqual(status, 400, no_confirm)
-        status, body, _ = self.post_event(live_id, ref, "increment", 2)
-        self.assertEqual(status, 200, body)
-        self.assertEqual(body["score"]["team1"], 3)
-        self.assertEqual(body["score"]["team2"], 1)
+        status, blocked, _ = self.post_event(live_id, ref, "increment", 2)
+        self.assertEqual(status, 400, blocked)
+        self.assertIn("đủ điều kiện kết thúc", blocked["error"])
+        status, snap, _ = self.api("GET", f"/api/live/{live_id}", headers=ref)
+        self.assertEqual(status, 200, snap)
+        self.assertEqual(snap["score"]["team1"], 3)
+        self.assertEqual(snap["score"]["team2"], 1)
 
         # Confirm finalize
         status, finalized, _ = self.api(
@@ -915,6 +976,8 @@ class LiveFinalizeTests(LiveBase):
 
         # Default badminton 21 points; use quick scoring by switching before points?
         # Session created from tournament default (21). Score to 21 for side 1.
+        status, body, _ = self.post_event(live_id, ref, "increment", 2)
+        self.assertEqual(status, 200, body)
         for _ in range(21):
             status, body, _ = self.post_event(live_id, ref, "increment", 1)
             self.assertEqual(status, 200, body)
@@ -926,17 +989,136 @@ class LiveFinalizeTests(LiveBase):
             headers=ref,
         )
         self.assertEqual(status, 200, finalized)
-        self.assertEqual(finalized["finalScore"], "21-0")
+        self.assertEqual(finalized["finalScore"], "21-1")
 
         status, detail, _ = self.api(
             "GET", f"/api/tournaments/{tournament['id']}", headers=admin
         )
         live_match = next(m for m in detail["matches"] if m["id"] == match["id"])
         self.assertEqual(live_match["status"], "completed")
-        self.assertEqual(live_match["score"], "21-0")
+        self.assertEqual(live_match["score"], "21-1")
         self.assertEqual(detail["tournament"]["championTeam"], "Đội Một")
         self.assertEqual(detail["tournament"]["runnerUpTeam"], "Đội Hai")
         self.assertEqual(detail["tournament"]["status"], "completed")
+
+    def test_third_place_live_keeps_tournament_ongoing_and_locks_increments_after_cap(self):
+        club, admin = self.make_club(suffix="thirdlive")
+        tournament = self.make_tournament(
+            club["id"],
+            admin,
+            format="knockout",
+            groupCount=1,
+            hasThirdPlaceMatch=True,
+            liveRules={
+                "scoringMode": "points",
+                "pointsToWin": 5,
+                "winBy": 2,
+                "cap": 8,
+                "setsToWin": 2,
+            },
+        )
+        tid = tournament["id"]
+        status, detail, _ = self.api("GET", f"/api/tournaments/{tid}", headers=admin)
+        self.assertEqual(status, 200, detail)
+        group_id = detail["groups"][0]["id"]
+        for name in ("A1", "A2", "A3", "A4"):
+            self.add_team(tid, admin, name, group_id=group_id)
+        self.start_tournament(tid, admin)
+        status, schedule, _ = self.api(
+            "POST", f"/api/tournaments/{tid}/auto-schedule", headers=admin
+        )
+        self.assertEqual(status, 200, schedule)
+        status, detail, _ = self.api("GET", f"/api/tournaments/{tid}", headers=admin)
+        semis = sorted(
+            (m for m in detail["matches"] if m["stage"] == "semi_final"),
+            key=lambda m: m["orderIndex"],
+        )
+        for semi in semis:
+            status, body, _ = self.api(
+                "PUT",
+                f"/api/tournaments/{tid}/matches/{semi['id']}",
+                body={"score": "5-1,5-1", "winnerTeamId": semi["team1Id"]},
+                headers=admin,
+            )
+            self.assertEqual(status, 200, body)
+        status, detail, _ = self.api("GET", f"/api/tournaments/{tid}", headers=admin)
+        final = next(m for m in detail["matches"] if m["stage"] == "final")
+        third = next(m for m in detail["matches"] if m["stage"] == "third_place")
+        self.assertIsNotNone(final["team1Id"])
+        self.assertIsNotNone(third["team1Id"])
+
+        # Final completes before the third-place match is played/live.
+        status, body, _ = self.api(
+            "PUT",
+            f"/api/tournaments/{tid}/matches/{final['id']}",
+            body={"score": "5-1,5-1", "winnerTeamId": final["team1Id"]},
+            headers=admin,
+        )
+        self.assertEqual(status, 200, body)
+        status, detail, _ = self.api("GET", f"/api/tournaments/{tid}", headers=admin)
+        self.assertEqual(detail["tournament"]["status"], "ongoing")
+        self.assertFalse(
+            any(c["status"] == "completed" for c in detail["categories"])
+        )
+
+        session = self.create_tournament_live(
+            club["id"], admin, third["id"], refereeName="TT Tranh Ba"
+        )
+        live_id = session["live"]["id"]
+        ref = self.referee_headers(session)
+
+        # Ván 1 reaches cap 8-7: ván is decided, +1 must be rejected.
+        for _ in range(7):
+            status, body, _ = self.post_event(live_id, ref, "increment", 1)
+            self.assertEqual(status, 200, body)
+            status, body, _ = self.post_event(live_id, ref, "increment", 2)
+            self.assertEqual(status, 200, body)
+        status, body, _ = self.post_event(live_id, ref, "increment", 1)
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["score"]["team1"], 8)
+        self.assertEqual(body["evaluation"]["periodWinnerSide"], 1)
+        self.assertFalse(body["evaluation"]["finishSuggested"])
+        status, blocked, _ = self.post_event(live_id, ref, "increment", 1)
+        self.assertEqual(status, 400, blocked)
+        self.assertIn("Ván hiện tại đã kết thúc", blocked["error"])
+        status, blocked, _ = self.post_event(live_id, ref, "increment", 2)
+        self.assertEqual(status, 400, blocked)
+
+        status, body, _ = self.post_event(live_id, ref, "next_period")
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["score"]["currentPeriod"], 1)
+        for _ in range(7):
+            status, body, _ = self.post_event(live_id, ref, "increment", 1)
+            self.assertEqual(status, 200, body)
+            status, body, _ = self.post_event(live_id, ref, "increment", 2)
+            self.assertEqual(status, 200, body)
+        status, body, _ = self.post_event(live_id, ref, "increment", 1)
+        self.assertEqual(status, 200, body)
+        self.assertTrue(body["evaluation"]["finishSuggested"])
+        status, blocked, _ = self.post_event(live_id, ref, "increment", 1)
+        self.assertEqual(status, 400, blocked)
+        self.assertIn("đủ điều kiện kết thúc", blocked["error"])
+
+        # Tournament still not completed while third-place match is live.
+        status, detail, _ = self.api("GET", f"/api/tournaments/{tid}", headers=admin)
+        self.assertEqual(detail["tournament"]["status"], "ongoing")
+        third_live_match = next(m for m in detail["matches"] if m["id"] == third["id"])
+        self.assertNotEqual(third_live_match["status"], "completed")
+
+        status, finalized, _ = self.api(
+            "POST",
+            f"/api/live/{live_id}/finalize",
+            body={"confirm": True, "eventId": "third-fin"},
+            headers=ref,
+        )
+        self.assertEqual(status, 200, finalized)
+        self.assertEqual(finalized["finalScore"], "8-7, 8-7")
+
+        status, detail, _ = self.api("GET", f"/api/tournaments/{tid}", headers=admin)
+        self.assertEqual(detail["tournament"]["status"], "completed")
+        names = {t["id"]: t["name"] for t in detail["teams"]}
+        self.assertEqual(detail["tournament"]["thirdPlaceTeam"], names[third["team1Id"]])
+        self.assertEqual(detail["tournament"]["championTeam"], names[final["team1Id"]])
 
 
 class LiveClubMatchTests(LiveBase):
@@ -967,9 +1149,11 @@ class LiveClubMatchTests(LiveBase):
         ref = self.referee_headers(session)
         self.assertEqual(session["live"]["team1Name"], "A & B")
 
+        status, body, _ = self.post_event(live_id, ref, "increment", 2)
+        self.assertEqual(status, 200, body)
         for _ in range(5):
-            self.post_event(live_id, ref, "increment", 1)
-        self.post_event(live_id, ref, "increment", 2)
+            status, body, _ = self.post_event(live_id, ref, "increment", 1)
+            self.assertEqual(status, 200, body)
         status, finalized, _ = self.api(
             "POST",
             f"/api/live/{live_id}/finalize",

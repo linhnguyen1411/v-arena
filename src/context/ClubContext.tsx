@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
+import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
 import { Club } from '../types/index.ts';
 import { api } from '../services/api.ts';
 
@@ -38,11 +38,18 @@ function notifyPathChange() {
 
 export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [clubs, setClubs] = useState<Club[]>([]);
+  const clubsRef = useRef<Club[]>([]);
   const [activeClub, setActiveClubState] = useState<Club | null>(null);
   const [notFoundSlug, setNotFoundSlug] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
   const setActiveClub = useCallback((club: Club, updateUrl = true) => {
+    const existing = clubsRef.current.some(c => c.id === club.id);
+    const nextClubs = existing
+      ? clubsRef.current.map(c => (c.id === club.id ? club : c))
+      : [...clubsRef.current, club];
+    clubsRef.current = nextClubs;
+    setClubs(nextClubs);
     setNotFoundSlug(null);
     setActiveClubState(club);
     if (updateUrl && club.slug) {
@@ -69,6 +76,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       setLoading(true);
       const data = await api.getClubs();
+      clubsRef.current = data;
       setClubs(data);
 
       const urlSlug = getSlugFromPath();
@@ -105,8 +113,9 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setActiveClubState(null);
         return;
       }
-      if (clubs.length > 0) {
-        const matched = clubs.find(c => c.slug.toLowerCase() === urlSlug);
+      const currentClubs = clubsRef.current;
+      if (currentClubs.length > 0) {
+        const matched = currentClubs.find(c => c.slug.toLowerCase() === urlSlug);
         if (matched) {
           setNotFoundSlug(null);
           setActiveClubState(matched);
@@ -122,7 +131,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       window.removeEventListener('popstate', syncClubFromPath);
       window.removeEventListener('varena:pathchange', syncClubFromPath);
     };
-  }, [clubs]);
+  }, []);
 
   return (
     <ClubContext.Provider

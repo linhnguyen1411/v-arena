@@ -13,6 +13,7 @@ export interface Club {
   adminUsername?: string | null;
   adminUid?: string | null;
   dataClass: string;
+  isPublic?: boolean;
   createdAt: string;
 }
 
@@ -94,6 +95,38 @@ export interface TournamentCourt {
   createdAt: string;
 }
 
+export interface TournamentCategory {
+  id: number;
+  tournamentId: number;
+  name: string;
+  format: 'round_robin' | 'group_stage_knockout' | 'knockout';
+  matchType: 'singles' | 'doubles';
+  pairGender: '' | 'male' | 'female' | 'mixed' | 'other';
+  level: string;
+  status: 'draft' | 'scheduled' | 'ongoing' | 'completed';
+  championTeam: string | null;
+  runnerUpTeam: string | null;
+  thirdPlaceTeam: string | null;
+  liveRules?: LiveRules | null;
+  autoAdvanceKnockout?: boolean;
+  hasThirdPlaceMatch?: boolean;
+  orderIndex: number;
+  createdAt: string;
+}
+
+export interface TournamentCategoryInput {
+  id?: number | null;
+  name?: string;
+  format?: 'round_robin' | 'group_stage_knockout' | 'knockout';
+  matchType?: 'singles' | 'doubles';
+  pairGender?: '' | 'male' | 'female' | 'mixed' | 'other';
+  level?: string;
+  groupCount?: number;
+  liveRules?: LiveRules | Record<string, unknown> | null;
+  autoAdvanceKnockout?: boolean;
+  hasThirdPlaceMatch?: boolean;
+}
+
 export interface Tournament {
   id: number;
   clubId: number;
@@ -111,14 +144,17 @@ export interface Tournament {
   endDate: string | null;
   rulesNote: string | null;
   autoAdvanceKnockout?: boolean;
+  hasThirdPlaceMatch?: boolean;
   liveRules?: LiveRules | null;
   courts?: TournamentCourt[];
+  categories?: TournamentCategory[];
   createdAt: string;
 }
 
 export interface TournamentGroup {
   id: number;
   tournamentId: number;
+  categoryId?: number | null;
   name: string;
   createdAt: string;
 }
@@ -126,6 +162,7 @@ export interface TournamentGroup {
 export interface TournamentTeam {
   id: number;
   tournamentId: number;
+  categoryId?: number | null;
   groupId: number | null;
   name: string;
   player1Id: number | null;
@@ -149,6 +186,7 @@ export interface TournamentTeam {
 export interface TournamentMatch {
   id: number;
   tournamentId: number;
+  categoryId?: number | null;
   groupId: number | null;
   stage: 'group' | 'quarter_final' | 'semi_final' | 'final' | 'third_place';
   roundName: string;
@@ -559,6 +597,8 @@ export interface RefereeMeOut {
 
 export interface RefereeMatchRow {
   id: number;
+  categoryId?: number | null;
+  categoryName?: string | null;
   groupId: number | null;
   groupName: string | null;
   stage: string;

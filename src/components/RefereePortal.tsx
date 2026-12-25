@@ -215,28 +215,20 @@ export const RefereePortal: React.FC = () => {
             </button>
           </form>
 
-          <div className="space-y-2">
-            <div className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-slate-500">
-              <span className="h-px flex-1 bg-slate-800" />
-              Hoặc
-              <span className="h-px flex-1 bg-slate-800" />
-            </div>
-            {googleReady ? (
+          {googleReady && (
+            <div className="space-y-2">
+              <div className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                <span className="h-px flex-1 bg-slate-800" />
+                Hoặc
+                <span className="h-px flex-1 bg-slate-800" />
+              </div>
               <GoogleSignInButton
                 clientId={config?.googleClientId || ''}
                 onCredential={(credential) => void handleGoogleCredential(credential)}
                 onError={(message) => setActionError(message)}
               />
-            ) : (
-              <div
-                className="rounded-xl border border-slate-800 bg-slate-950/60 px-3 py-2.5 text-xs text-slate-400"
-                data-testid="referee-google-unconfigured"
-              >
-                Đăng nhập Google chưa được cấu hình trên hệ thống. Vui lòng đăng nhập bằng số điện
-                thoại và mật khẩu.
-              </div>
-            )}
-          </div>
+            </div>
+          )}
 
           <p className="text-xs text-slate-400 text-center">
             Trọng tài mới vui lòng mở link mời của giải đấu để đăng ký tài khoản.

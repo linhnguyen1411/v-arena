@@ -482,6 +482,13 @@ export const RefereeConsole: React.FC<RefereeConsoleProps> = ({
         if (side !== 1 && side !== 2) return;
         const current = currentView.state.periods[currentView.state.currentPeriod] || [0, 0];
         if (action === 'decrement' && current[side - 1] <= 0) return;
+        if (
+          action === 'increment' &&
+          (currentView.evaluation.finishSuggested ||
+            currentView.evaluation.periodWinnerSide !== null)
+        ) {
+          return;
+        }
       }
       if (action === 'undo' && !currentView.undoAvailable) return;
       if (action === 'next_period' && !currentView.evaluation.periodSuggested) return;
@@ -794,11 +801,17 @@ export const RefereeConsole: React.FC<RefereeConsoleProps> = ({
   }
 
   const rules = snapshot.rules;
+  const maxPeriods = Math.max(1, (rules.setsToWin || 1) * 2 - 1);
+  const nextPeriodExists =
+    view.state.currentPeriod + 1 < maxPeriods && !view.evaluation.finishSuggested;
   const currentPeriodLabel = formatPeriodLabel(view.state.currentPeriod, rules);
   const periodsCount = view.state.periods.length;
   const currentScores = view.state.periods[view.state.currentPeriod] || [0, 0];
+  const periodDecided =
+    view.evaluation.finishSuggested || view.evaluation.periodWinnerSide !== null;
   const controlsDisabled =
     !isLive || controllerBlocked || finalizePanelOpen || finalizeSubmitting;
+  const scoreLocked = controlsDisabled || periodDecided;
   const connectionLive = stream.status === 'live' && online;
   const connectionState = !online || stream.status === 'offline'
     ? 'offline'
@@ -961,7 +974,7 @@ export const RefereeConsole: React.FC<RefereeConsoleProps> = ({
                 <div className="grid grid-cols-1 gap-2">
                   <button
                     type="button"
-                    disabled={controlsDisabled}
+                    disabled={scoreLocked}
                     onClick={() => enqueueEvent('increment', side)}
                     className="h-[72px] sm:h-20 rounded-2xl bg-emerald-500 hover:bg-emerald-400 active:scale-[0.98] text-slate-950 font-black text-2xl inline-flex items-center justify-center disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer shadow-lg shadow-emerald-500/20"
                     data-testid={`live-plus-${side}`}
@@ -994,16 +1007,29 @@ export const RefereeConsole: React.FC<RefereeConsoleProps> = ({
             <RotateCcw className="w-4 h-4" />
             Hoàn tác điểm
           </button>
-          <button
-            type="button"
-            disabled={controlsDisabled || !view.evaluation.periodSuggested}
-            onClick={() => enqueueEvent('next_period')}
-            className="h-12 rounded-xl border border-slate-700 bg-slate-900 hover:bg-slate-800 text-sm font-black text-slate-100 inline-flex items-center justify-center gap-2 disabled:opacity-35 disabled:cursor-not-allowed transition cursor-pointer"
-            data-testid="live-next-period"
-          >
-            <Check className="w-4 h-4" />
-            Sang {formatPeriodLabel(view.state.currentPeriod + 1, rules).toLowerCase()}
-          </button>
+          {nextPeriodExists ? (
+            <button
+              type="button"
+              disabled={controlsDisabled || !view.evaluation.periodSuggested}
+              onClick={() => enqueueEvent('next_period')}
+              className="h-12 rounded-xl border border-slate-700 bg-slate-900 hover:bg-slate-800 text-sm font-black text-slate-100 inline-flex items-center justify-center gap-2 disabled:opacity-35 disabled:cursor-not-allowed transition cursor-pointer"
+              data-testid="live-next-period"
+            >
+              <Check className="w-4 h-4" />
+              Sang {formatPeriodLabel(view.state.currentPeriod + 1, rules).toLowerCase()}
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={controlsDisabled || !view.evaluation.canFinalize}
+              onClick={openFinalizePanel}
+              className="h-12 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-sm font-black inline-flex items-center justify-center gap-2 disabled:opacity-35 disabled:cursor-not-allowed transition cursor-pointer shadow-lg shadow-emerald-500/20"
+              data-testid="live-finalize"
+            >
+              <Trophy className="w-4 h-4" />
+              Kết Thúc Trận
+            </button>
+          )}
         </div>
 
         {(periodsCount > 1 || rules.setsToWin > 1) && (
@@ -1033,6 +1059,26 @@ export const RefereeConsole: React.FC<RefereeConsoleProps> = ({
           </div>
         )}
 
+        {isLive &&
+          !finalizePanelOpen &&
+          view.evaluation.periodWinnerSide !== null &&
+          !view.evaluation.finishSuggested && (
+            <div
+              className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2.5 text-xs font-semibold text-amber-200 flex items-start gap-2"
+              data-testid="live-period-ended"
+            >
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>
+                {formatPeriodLabel(view.state.currentPeriod, rules)} đã kết thúc theo luật. Nút
+                +1 đã khóa để tránh vượt điểm trần —{' '}
+                {nextPeriodExists
+                  ? `nhấn “Sang ${formatPeriodLabel(view.state.currentPeriod + 1, rules).toLowerCase()}” để tiếp tục.`
+                  : 'nhấn “Kết Thúc Trận” để chốt kết quả.'}{' '}
+                Nếu nhập nhầm, dùng “-1” hoặc “Hoàn tác điểm”.
+              </span>
+            </div>
+          )}
+
         {isLive && view.evaluation.finishSuggested && !finalizePanelOpen && (
           <div
             className="rounded-2xl border border-emerald-500/40 bg-emerald-500/10 p-3 space-y-2"
@@ -1047,23 +1093,13 @@ export const RefereeConsole: React.FC<RefereeConsoleProps> = ({
                   : view.evaluation.suggestedWinnerSide === 2
                     ? snapshot.team2Name
                     : 'Một bên'}{' '}
-                đang thắng. Hãy xác nhận để chốt tỉ số và kết thúc trận.
+                đang thắng. Nhấn “Kết Thúc Trận” để chốt tỉ số và kết thúc trận.
               </span>
             </div>
-            <button
-              type="button"
-              disabled={controlsDisabled}
-              onClick={openFinalizePanel}
-              className="w-full h-12 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-sm inline-flex items-center justify-center gap-2 disabled:opacity-40 cursor-pointer"
-              data-testid="live-finalize"
-            >
-              <Trophy className="w-4 h-4" />
-              Chốt Tỉ Số & Kết Thúc Trận
-            </button>
           </div>
         )}
 
-        {isLive && !view.evaluation.finishSuggested && !finalizePanelOpen && (
+        {isLive && nextPeriodExists && !finalizePanelOpen && (
           <div className="flex justify-end">
             <button
               type="button"

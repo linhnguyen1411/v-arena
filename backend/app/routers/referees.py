@@ -23,6 +23,7 @@ from ..models import (
     LiveMatch,
     RefereeAccount,
     Tournament,
+    TournamentCategory,
     TournamentCourt,
     TournamentGroup,
     TournamentMatch,
@@ -51,7 +52,12 @@ from .live import (
     _sse,
     _summary_from_full,
 )
-from .tournaments import _effective_status, _stored_live_rules, publish_tournament_changed
+from .tournaments import (
+    _effective_status,
+    _stored_live_rules,
+    _validate_referee_slot_conflict,
+    publish_tournament_changed,
+)
 
 logger = logging.getLogger("varena.referees")
 
@@ -493,6 +499,14 @@ def assign_tournament_match_referee(
                 status_code=400, detail="Trọng tài chưa tham gia giải đấu này."
             )
         referee_name = account.full_name
+        if match.status != "completed":
+            _validate_referee_slot_conflict(
+                db,
+                tournament_id,
+                match_id=match.id,
+                referee_id=referee_id,
+                scheduled_at=match.scheduled_at,
+            )
         assigned_by = str(admin.get("username") or "admin")[:100]
         if existing is None:
             existing = TournamentMatchReferee(
@@ -811,6 +825,11 @@ def _tournament_workspace(db: Session, account: RefereeAccount, tournament: Tour
         .where(TournamentGroup.tournament_id == tournament.id)
         .order_by(TournamentGroup.id)
     ).all()
+    categories = db.scalars(
+        select(TournamentCategory)
+        .where(TournamentCategory.tournament_id == tournament.id)
+        .order_by(TournamentCategory.id)
+    ).all()
     teams = db.scalars(
         select(TournamentTeam)
         .where(TournamentTeam.tournament_id == tournament.id)
@@ -831,6 +850,7 @@ def _tournament_workspace(db: Session, account: RefereeAccount, tournament: Tour
     }
     team_names = {team.id: team.name for team in teams}
     group_names = {group.id: group.name for group in groups}
+    category_names = {category.id: category.name for category in categories}
     courts = db.scalars(
         select(TournamentCourt)
         .where(TournamentCourt.tournament_id == tournament.id)
@@ -869,6 +889,8 @@ def _tournament_workspace(db: Session, account: RefereeAccount, tournament: Tour
         "matches": [
             {
                 "id": match.id,
+                "categoryId": match.category_id,
+                "categoryName": category_names.get(match.category_id),
                 "groupId": match.group_id,
                 "groupName": group_names.get(match.group_id),
                 "stage": match.stage,

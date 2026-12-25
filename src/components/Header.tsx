@@ -13,6 +13,7 @@ interface HeaderProps {
   setCurrentTab: (tab: string) => void;
   onOpenNewClubModal: () => void;
   onOpenAdminLoginModal: () => void;
+  publicPreview?: boolean;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -20,6 +21,7 @@ export const Header: React.FC<HeaderProps> = ({
   setCurrentTab,
   onOpenNewClubModal,
   onOpenAdminLoginModal,
+  publicPreview = false,
 }) => {
   const { activeClub, goHome } = useClub();
   const {
@@ -43,16 +45,18 @@ export const Header: React.FC<HeaderProps> = ({
     setAccountMenuOpen(false);
   };
 
-  const navItems = [
-    { id: 'leaderboard', label: 'Vinh Danh', icon: Crown, shortLabel: 'Vinh Danh' },
-    { id: 'funds', label: 'Sổ Quỹ', icon: CircleDollarSign, shortLabel: 'Sổ Quỹ' },
-    { id: 'members', label: 'Vợt Thủ', icon: Users, shortLabel: 'Vợt Thủ' },
-    { id: 'quick-match', label: 'Ghi Trận', icon: Zap, shortLabel: 'Ghi Trận' },
-    { id: 'tournaments', label: 'Giải Đấu', icon: Trophy, shortLabel: 'Giải Đấu' },
-    ...(isClubAdmin
-      ? [{ id: 'admin', label: 'Quản Trị', icon: Settings, shortLabel: 'Quản Trị' }]
-      : []),
-  ];
+  const navItems = publicPreview
+    ? [{ id: 'tournaments', label: 'Giải Đấu', icon: Trophy, shortLabel: 'Giải Đấu' }]
+    : [
+        { id: 'leaderboard', label: 'Vinh Danh', icon: Crown, shortLabel: 'Vinh Danh' },
+        { id: 'funds', label: 'Sổ Quỹ', icon: CircleDollarSign, shortLabel: 'Sổ Quỹ' },
+        { id: 'members', label: 'Vợt Thủ', icon: Users, shortLabel: 'Vợt Thủ' },
+        { id: 'quick-match', label: 'Ghi Trận', icon: Zap, shortLabel: 'Ghi Trận' },
+        { id: 'tournaments', label: 'Giải Đấu', icon: Trophy, shortLabel: 'Giải Đấu' },
+        ...(isClubAdmin
+          ? [{ id: 'admin', label: 'Quản Trị', icon: Settings, shortLabel: 'Quản Trị' }]
+          : []),
+      ];
 
   const handleSelectTab = (tabId: string) => {
     setCurrentTab(tabId);

@@ -21,6 +21,7 @@ import {
   LogIn,
   MapPin,
   Menu,
+  Phone,
   PlusCircle,
   QrCode,
   Search,
@@ -242,7 +243,7 @@ export const Homepage: React.FC<HomepageProps> = ({ onOpenNewClubModal }) => {
       const sport = getClubSport(club);
       if (selectedSport !== 'all' && sport.id !== selectedSport) return false;
       if (q) {
-        const hay = `${club.name} ${club.slug} ${club.location || ''} ${club.description || ''}`.toLowerCase();
+        const hay = `${club.name} ${club.slug} ${club.location || ''} ${club.description || ''} ${club.phone || ''}`.toLowerCase();
         return hay.includes(q);
       }
       return true;
@@ -968,6 +969,14 @@ export const Homepage: React.FC<HomepageProps> = ({ onOpenNewClubModal }) => {
                             <div className="flex items-center gap-2">
                               <MapPin className="w-3.5 h-3.5 text-slate-500 shrink-0" />
                               <span className="truncate">{club.location}</span>
+                            </div>
+                          )}
+                          {club.phone && (
+                            <div className="flex items-center gap-2" data-testid={`home-club-phone-${club.id}`}>
+                              <Phone className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                              <a href={`tel:${club.phone}`} className="truncate hover:text-emerald-400 transition">
+                                {club.phone}
+                              </a>
                             </div>
                           )}
                           <div className="flex items-center justify-between text-xs pt-0.5">

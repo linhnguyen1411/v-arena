@@ -406,9 +406,20 @@ def update_club(
     for field in ("name", "description", "location", "phone", "sport", "region"):
         if field in data and data[field] is not None:
             setattr(club, field, str(data[field]).strip() if field in ("sport", "region") else data[field])
+    if "is_public" in data and data["is_public"] is not None:
+        club.is_public = bool(data["is_public"])
     if data.get("default_loss_fee_per_player") is not None:
         club.default_loss_fee_per_player = int(data["default_loss_fee_per_player"])
 
     db.commit()
     db.refresh(club)
     return club
+
+
+@router.get("/{club_id}/admin", response_model=ClubOut)
+def get_club_admin_detail(
+    club_id: int,
+    db: Session = Depends(get_db),
+    _admin: dict = Depends(require_club_admin),
+):
+    return _get_club(db, club_id)

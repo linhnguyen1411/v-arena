@@ -1,9 +1,9 @@
-from fastapi import APIRouter, Depends, HTTPException, Request
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from ..database import get_db
-from ..models import Club, Member
+from ..models import Club, LiveMatch, Match, Member, TournamentTeam, Transaction
 from ..schemas import MemberCreate, MemberOut, MemberUpdate
 from ..security import require_club_access, require_club_admin
 from ..services import recompute_member_stats
@@ -109,3 +109,80 @@ def update_member(
     db.commit()
     db.refresh(member)
     return member
+
+
+@router.delete("/{member_id}", status_code=204)
+def delete_member(
+    club_id: int,
+    member_id: int,
+    db: Session = Depends(get_db),
+    _admin: dict = Depends(require_club_admin),
+):
+    member = db.scalar(
+        select(Member).where(Member.id == member_id, Member.club_id == club_id)
+    )
+    if member is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy thành viên")
+
+    has_match_history = (
+        db.scalar(
+            select(Match.id)
+            .where(
+                or_(
+                    Match.team1_player1_id == member_id,
+                    Match.team1_player2_id == member_id,
+                    Match.team2_player1_id == member_id,
+                    Match.team2_player2_id == member_id,
+                )
+            )
+            .limit(1)
+        )
+        is not None
+    )
+    has_tournament_history = (
+        db.scalar(
+            select(TournamentTeam.id)
+            .where(
+                or_(
+                    TournamentTeam.player1_id == member_id,
+                    TournamentTeam.player2_id == member_id,
+                )
+            )
+            .limit(1)
+        )
+        is not None
+    )
+    has_live_history = (
+        db.scalar(
+            select(LiveMatch.id)
+            .where(
+                or_(
+                    LiveMatch.team1_player1_id == member_id,
+                    LiveMatch.team1_player2_id == member_id,
+                    LiveMatch.team2_player1_id == member_id,
+                    LiveMatch.team2_player2_id == member_id,
+                )
+            )
+            .limit(1)
+        )
+        is not None
+    )
+    has_finance_history = (
+        db.scalar(
+            select(Transaction.id).where(Transaction.payer_member_id == member_id).limit(1)
+        )
+        is not None
+    )
+    if has_match_history or has_tournament_history or has_live_history or has_finance_history:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Thành viên '{member.name}' đã có lịch sử trận đấu, giải đấu hoặc giao dịch quỹ nên "
+                "không thể xóa để bảo toàn dữ liệu. Hãy chuyển thành viên sang trạng thái 'Tạm nghỉ' "
+                "để ẩn khỏi danh sách hoạt động nếu cần."
+            ),
+        )
+
+    db.delete(member)
+    db.commit()
+    return Response(status_code=204)

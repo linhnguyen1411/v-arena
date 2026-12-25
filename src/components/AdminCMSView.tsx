@@ -5,7 +5,7 @@ import { api } from '../services/api.ts';
 import { 
   Settings, Building2, ShieldCheck, DollarSign, 
   Save, Plus, CheckCircle2, Lock, Copy, Check, Link2, Phone, AlertCircle, QrCode,
-  Eye, EyeOff, Loader2
+  Eye, EyeOff, Loader2, Globe
 } from 'lucide-react';
 import { ClubQrShareModal } from './ClubQrShareModal.tsx';
 
@@ -18,7 +18,7 @@ export const AdminCMSView: React.FC<AdminCMSViewProps> = ({
   onOpenNewClubModal,
   onOpenAdminLoginModal,
 }) => {
-  const { activeClub, refreshClubs } = useClub();
+  const { activeClub, refreshClubs, setActiveClub } = useClub();
   const { isAdminOfClub, getAuthTokenForClub, clearClubAdminSession } = useAuth();
 
   const isClubAdmin = activeClub ? isAdminOfClub(activeClub.id) : false;
@@ -28,6 +28,7 @@ export const AdminCMSView: React.FC<AdminCMSViewProps> = ({
   const [description, setDescription] = useState('');
   const [location, setLocation] = useState('');
   const [defaultFee, setDefaultFee] = useState(20000);
+  const [isPublic, setIsPublic] = useState(false);
   const [newViewPassword, setNewViewPassword] = useState('');
   const [showViewPassword, setShowViewPassword] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -43,11 +44,36 @@ export const AdminCMSView: React.FC<AdminCMSViewProps> = ({
       setDescription(activeClub.description || '');
       setLocation(activeClub.location || '');
       setDefaultFee(activeClub.defaultLossFeePerPlayer || 20000);
+      setIsPublic(Boolean(activeClub.isPublic));
       setNewViewPassword('');
       setSaveError(null);
       setSavedSuccess(false);
     }
-  }, [activeClub]);
+  }, [activeClub?.id]);
+
+  useEffect(() => {
+    if (!activeClub || !isClubAdmin) return;
+    const token = getAuthTokenForClub(activeClub.id);
+    if (!token) return;
+    let cancelled = false;
+    api
+      .getClubAdmin(activeClub.id, token)
+      .then((detail) => {
+        if (cancelled) return;
+        setName(detail.name || '');
+        setPhone(detail.phone || '');
+        setDescription(detail.description || '');
+        setLocation(detail.location || '');
+        setDefaultFee(detail.defaultLossFeePerPlayer || 20000);
+        setIsPublic(Boolean(detail.isPublic));
+      })
+      .catch(() => {
+        // Keep the values already shown from the public club payload.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeClub?.id, isClubAdmin, getAuthTokenForClub]);
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -70,7 +96,7 @@ export const AdminCMSView: React.FC<AdminCMSViewProps> = ({
 
     try {
       setSaving(true);
-      await api.updateClub(
+      const updated = await api.updateClub(
         activeClub.id,
         {
           name,
@@ -78,11 +104,15 @@ export const AdminCMSView: React.FC<AdminCMSViewProps> = ({
           description,
           location,
           defaultLossFeePerPlayer: defaultFee,
+          isPublic,
           ...(newViewPassword.trim() ? { viewPassword: newViewPassword.trim() } : {}),
         },
         getAuthTokenForClub(activeClub.id)
       );
 
+      setPhone(updated.phone || '');
+      setIsPublic(Boolean(updated.isPublic));
+      setActiveClub(updated, false);
       setNewViewPassword('');
       setSavedSuccess(true);
       setTimeout(() => setSavedSuccess(false), 4000);
@@ -340,6 +370,29 @@ export const AdminCMSView: React.FC<AdminCMSViewProps> = ({
                 </p>
               </div>
             )}
+
+            {/* Chế Độ Công Khai */}
+            <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-2">
+              <label className="flex items-start gap-3 cursor-pointer">
+                <input
+                  type="checkbox"
+                  disabled={!isClubAdmin}
+                  checked={isPublic}
+                  onChange={(e) => setIsPublic(e.target.checked)}
+                  className="mt-0.5 w-4 h-4 accent-emerald-500 cursor-pointer disabled:opacity-60"
+                />
+                <span>
+                  <span className="text-sm font-bold text-white flex items-center gap-1.5">
+                    <Globe className="w-4 h-4 text-emerald-400" />
+                    Công khai trang giải đấu
+                  </span>
+                  <span className="block text-[11px] text-slate-400 mt-1">
+                    Bật: khán giả xem lịch thi đấu, bảng xếp hạng, kết quả và bục vinh danh tại
+                    /{activeClub?.slug} mà không cần nhập mật khẩu CLB. Tắt: giữ khóa bằng mật khẩu CLB như hiện tại.
+                  </span>
+                </span>
+              </label>
+            </div>
 
             {/* Mức Phạt Thua Trận */}
             <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-3">

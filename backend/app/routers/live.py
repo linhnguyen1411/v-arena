@@ -619,6 +619,19 @@ def _resolve_live_team(
     return clean_name[:255], p1, p2
 
 
+def _require_public_live_read_access(
+    request: Request, club_id: int, db: Session
+) -> None:
+    try:
+        require_club_access(request, club_id, db)
+    except HTTPException as exc:
+        if exc.status_code in (401, 403):
+            club = db.get(Club, club_id)
+            if club is not None and getattr(club, "is_public", False):
+                return
+        raise
+
+
 def _club_live_list(db: Session, club_id: int) -> dict:
     rows = db.scalars(
         select(LiveMatch)
@@ -744,6 +757,7 @@ def create_live_session(
             _require_tournament_not_completed,
             _require_tournament_started,
             _stored_live_rules,
+            _team_participants,
         )
 
         _require_tournament_started(tournament)
@@ -797,6 +811,7 @@ def create_live_session(
                 ).all()
             }
             match_team_ids = {tid for tid in (tm.team1_id, tm.team2_id) if tid is not None}
+            _, match_member_ids, match_guests = _team_participants(db, match_team_ids)
             for other_live in active_lives:
                 other_match = active_matches.get(other_live.tournament_match_id)
                 if other_match is None:
@@ -815,6 +830,36 @@ def create_live_session(
                             f"Trùng đội: '{shared_name}' đang thi đấu trực tiếp ở trận "
                             f"'{other_match.round_name or 'cùng giải'}'. "
                             "Một đội không thể thi đấu đồng thời 2 sân."
+                        ),
+                    )
+                _, other_member_ids, other_guests = _team_participants(
+                    db, other_team_ids
+                )
+                shared_members = match_member_ids & other_member_ids
+                if shared_members:
+                    shared_member_id = next(iter(shared_members))
+                    shared_member = db.get(Member, shared_member_id)
+                    shared_name = (
+                        shared_member.name if shared_member else f"#{shared_member_id}"
+                    )
+                    raise HTTPException(
+                        status_code=409,
+                        detail=(
+                            f"Trùng vận động viên: '{shared_name}' đang thi đấu trực tiếp ở trận "
+                            f"'{other_match.round_name or 'cùng giải'}'. "
+                            "Một vận động viên không thể thi đấu đồng thời 2 trận."
+                        ),
+                    )
+                shared_guests = set(match_guests) & set(other_guests)
+                if shared_guests:
+                    guest_key = next(iter(shared_guests))
+                    guest_name = match_guests.get(guest_key) or guest_key
+                    raise HTTPException(
+                        status_code=409,
+                        detail=(
+                            f"Trùng vận động viên khách: '{guest_name}' đang thi đấu trực tiếp ở trận "
+                            f"'{other_match.round_name or 'cùng giải'}'. "
+                            "Một vận động viên không thể thi đấu đồng thời 2 trận."
                         ),
                     )
                 other_court = (other_live.court_name or "").strip()
@@ -923,7 +968,7 @@ def list_club_live(
     club = db.get(Club, club_id)
     if club is None:
         raise HTTPException(status_code=404, detail="Không tìm thấy câu lạc bộ")
-    require_club_access(request, club_id, db)
+    _require_public_live_read_access(request, club_id, db)
     return _club_live_list(db, club_id)
 
 
@@ -936,7 +981,7 @@ def list_tournament_live(
     tournament = db.get(Tournament, tournament_id)
     if tournament is None:
         raise HTTPException(status_code=404, detail="Không tìm thấy giải đấu")
-    require_club_access(request, tournament.club_id, db)
+    _require_public_live_read_access(request, tournament.club_id, db)
     return _tournament_live_list(db, tournament_id)
 
 
@@ -1267,6 +1312,18 @@ def post_live_event(
         side = payload.side if action in INCREMENT_ACTIONS else None
         try:
             if action in INCREMENT_ACTIONS:
+                current_eval = live_rules.evaluate_state(before, _rules(live))
+                if action == "increment":
+                    if current_eval["finishSuggested"]:
+                        raise HTTPException(
+                            status_code=400,
+                            detail="Trận đã đủ điều kiện kết thúc, hãy chốt kết quả.",
+                        )
+                    if current_eval["periodWinnerSide"] is not None:
+                        raise HTTPException(
+                            status_code=400,
+                            detail="Ván hiện tại đã kết thúc theo luật, hãy sang ván mới.",
+                        )
                 after = live_rules.apply_score_event(before, action, int(payload.side))
             elif action == "undo":
                 target = db.scalar(
@@ -1434,7 +1491,13 @@ def finalize_live_match(
                 )
             winner_team_id = tm.team1_id if winner_side == 1 else tm.team2_id
             apply_tournament_match_score(
-                db, tournament, tm, score_text, winner_team_id, full_sync=True
+                db,
+                tournament,
+                tm,
+                score_text,
+                winner_team_id,
+                full_sync=True,
+                enforce_rules=False,
             )
         else:
             from .matches import create_club_match_record, schedule_match_recorded_event
@@ -1495,6 +1558,11 @@ def finalize_live_match(
         live.controller_label = None
         live.controller_is_admin = False
         live.controller_last_active_at = None
+        if live.tournament_id:
+            from ..tournament_scheduler import sync_tournament_progress
+
+            db.flush()
+            sync_tournament_progress(db, live.tournament_id)
         db.commit()
         full = _snapshot(db, live, referee=referee, account=account, include_history=True)
         _publish_full(live, full)
@@ -1534,6 +1602,11 @@ def cancel_live_match(
             live.controller_label = None
             live.controller_is_admin = False
             live.controller_last_active_at = None
+            if live.tournament_id:
+                from ..tournament_scheduler import sync_tournament_progress
+
+                db.flush()
+                sync_tournament_progress(db, live.tournament_id)
             db.commit()
             full = _snapshot(db, live, include_history=True)
             _publish_full(live, full)
@@ -1696,7 +1769,7 @@ async def stream_club_live(club_id: int, request: Request):
             club = db.get(Club, club_id)
             if club is None:
                 raise HTTPException(status_code=404, detail="Không tìm thấy câu lạc bộ")
-            require_club_access(request, club_id, db)
+            _require_public_live_read_access(request, club_id, db)
 
     await asyncio.to_thread(_authorize)
 
@@ -1718,7 +1791,7 @@ async def stream_tournament_live(tournament_id: int, request: Request):
             tournament = db.get(Tournament, tournament_id)
             if tournament is None:
                 raise HTTPException(status_code=404, detail="Không tìm thấy giải đấu")
-            require_club_access(request, tournament.club_id, db)
+            _require_public_live_read_access(request, tournament.club_id, db)
             return tournament.club_id
 
     club_id = await asyncio.to_thread(_authorize)

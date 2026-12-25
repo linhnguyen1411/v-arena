@@ -77,6 +77,7 @@ class Club(Base):
     view_password_hash: Mapped[str | None] = mapped_column(Text)
     admin_uid: Mapped[str | None] = mapped_column(String(128))
     data_class: Mapped[str] = mapped_column(String(20), default="real", nullable=False)
+    is_public: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
 
 
@@ -152,6 +153,30 @@ class Tournament(Base):
     rules_note: Mapped[str | None] = mapped_column(Text)
     live_rules_json: Mapped[str | None] = mapped_column(Text)
     auto_advance_knockout: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    has_third_place_match: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+
+
+class TournamentCategory(Base):
+    __tablename__ = "tournament_categories"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    tournament_id: Mapped[int] = mapped_column(
+        ForeignKey("tournaments.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    format: Mapped[str] = mapped_column(String(40), default="group_stage_knockout", nullable=False)
+    match_type: Mapped[str] = mapped_column(String(20), default="doubles", nullable=False)
+    pair_gender: Mapped[str] = mapped_column(String(20), default="", nullable=False)
+    level: Mapped[str] = mapped_column(String(20), default="", nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="scheduled", nullable=False)
+    champion_team: Mapped[str | None] = mapped_column(String(255))
+    runner_up_team: Mapped[str | None] = mapped_column(String(255))
+    third_place_team: Mapped[str | None] = mapped_column(String(255))
+    live_rules_json: Mapped[str | None] = mapped_column(Text)
+    auto_advance_knockout: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    has_third_place_match: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    order_index: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
 
 
@@ -161,6 +186,9 @@ class TournamentGroup(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     tournament_id: Mapped[int] = mapped_column(
         ForeignKey("tournaments.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    category_id: Mapped[int | None] = mapped_column(
+        ForeignKey("tournament_categories.id", ondelete="CASCADE"), index=True
     )
     name: Mapped[str] = mapped_column(String(50), nullable=False)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
@@ -187,6 +215,9 @@ class TournamentTeam(Base):
     )
     group_id: Mapped[int | None] = mapped_column(
         ForeignKey("tournament_groups.id", ondelete="SET NULL"), index=True
+    )
+    category_id: Mapped[int | None] = mapped_column(
+        ForeignKey("tournament_categories.id", ondelete="CASCADE"), index=True
     )
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     player1_id: Mapped[int | None] = mapped_column(ForeignKey("members.id", ondelete="SET NULL"))
@@ -257,6 +288,9 @@ class TournamentMatch(Base):
     )
     group_id: Mapped[int | None] = mapped_column(
         ForeignKey("tournament_groups.id", ondelete="SET NULL"), index=True
+    )
+    category_id: Mapped[int | None] = mapped_column(
+        ForeignKey("tournament_categories.id", ondelete="CASCADE"), index=True
     )
     stage: Mapped[str] = mapped_column(String(30), default="group", nullable=False)
     round_name: Mapped[str] = mapped_column(String(120), nullable=False)

@@ -97,7 +97,7 @@ class AuthAndPublicTests(FixBase):
         status, clubs, _ = self.api("GET", "/api/clubs")
         self.assertEqual(status, 200)
         target = next(c for c in clubs if c["id"] == club["club"]["id"])
-        self.assertNotIn("phone", target)
+        self.assertEqual(target.get("phone"), "0900000001")
         self.assertNotIn("adminUsername", target)
         self.assertEqual(target["sport"], "Cầu lông")
         self.assertEqual(target["region"], "TP. Hồ Chí Minh")
@@ -914,6 +914,116 @@ class TournamentRulesTests(FixBase):
         self.assertEqual(preview["teamCount"], 2)
         self.assertEqual(preview["pendingTeamCount"], 1)
 
+    def test_import_template_download_and_existing_groups_mode(self):
+        import io
+        import urllib.request
+        import zipfile
+
+        tournament = self.create_tournament(self.club_id, self.headers, groupCount=2)
+        tid = tournament["id"]
+
+        request = urllib.request.Request(
+            self.server.base + f"/api/tournaments/{tid}/import/template",
+            headers=self.headers,
+        )
+        with urllib.request.urlopen(request, timeout=6) as response:
+            raw = response.read()
+            self.assertEqual(response.status, 200)
+            self.assertIn(
+                "spreadsheetml.sheet",
+                response.headers.get("Content-Type", ""),
+            )
+            self.assertIn("varena-mau-nhap-vdv.xlsx", response.headers.get("Content-Disposition", ""))
+        self.assertTrue(raw.startswith(b"PK"))
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            sheet_xml = archive.read("xl/worksheets/sheet1.xml").decode("utf-8")
+            self.assertIn("Tên VĐV", sheet_xml)
+            self.assertIn("Trình độ", sheet_xml)
+            self.assertIn("Giới tính", sheet_xml)
+            self.assertIn("Bảng", sheet_xml)
+            self.assertIn("xl/worksheets/sheet2.xml", archive.namelist())
+
+        # The downloaded template parses as an xlsx with no data rows yet.
+        status, empty_preview, _ = self.api(
+            "POST",
+            f"/api/tournaments/{tid}/import/preview",
+            body={
+                "filename": "varena-mau-nhap-vdv.xlsx",
+                "base64Content": "data:application/octet-stream;base64," + __import__("base64").b64encode(raw).decode("ascii"),
+                "mode": "auto",
+            },
+            headers=self.headers,
+        )
+        self.assertEqual(status, 400, empty_preview)
+        self.assertIn("Cần ít nhất 2 VĐV", empty_preview["error"])
+
+        existing_text = "\n".join(
+            [
+                "Tên VĐV,Trình độ,Giới tính,SĐT,Bảng",
+                "A1,A,Nam,0900000001,A",
+                "A2,B,Nam,,A",
+                "C1,C,Nữ,,a",
+                "B1,A,Nam,,b",
+                "B2,B,Nam,,Bảng B",
+                "C2,C,Nữ,,B",
+            ]
+        )
+        status, preview, _ = self.api(
+            "POST",
+            f"/api/tournaments/{tid}/import/preview",
+            body={"filename": "players.csv", "text": existing_text, "mode": "existing"},
+            headers=self.headers,
+        )
+        self.assertEqual(status, 200, preview)
+        self.assertEqual(preview["mode"], "existing")
+        self.assertEqual(preview["totalPlayers"], 6)
+        self.assertEqual(preview["groups"][0]["name"], "Bảng A")
+        self.assertEqual(preview["groups"][1]["name"], "Bảng B")
+        # Each group has 3 players -> 1 paired team + 1 pending team.
+        for group in preview["groups"]:
+            self.assertEqual(len(group["teams"]), 2)
+            self.assertEqual(sum(1 for team in group["teams"] if team["isPending"]), 1)
+        for team in preview["groups"][0]["teams"]:
+            names = [team["player1"]["name"], team["player2"]["name"] if team["player2"] else ""]
+            self.assertTrue(all(name[0] in ("A", "C") for name in names if name))
+        for team in preview["groups"][1]["teams"]:
+            names = [team["player1"]["name"], team["player2"]["name"] if team["player2"] else ""]
+            self.assertTrue(all(name[0] in ("B", "C") for name in names if name))
+
+        status, missing_col, _ = self.api(
+            "POST",
+            f"/api/tournaments/{tid}/import/preview",
+            body={
+                "text": "Tên VĐV,Trình độ,Giới tính\nAn,A,Nam\nBình,B,Nam",
+                "mode": "existing",
+            },
+            headers=self.headers,
+        )
+        self.assertEqual(status, 400, missing_col)
+        self.assertIn("cột 'Bảng'", missing_col["error"])
+
+        status, missing_value, _ = self.api(
+            "POST",
+            f"/api/tournaments/{tid}/import/preview",
+            body={
+                "text": "Tên VĐV,Trình độ,Giới tính,Bảng\nAn,A,Nam,A\nBình,B,Nam,",
+                "mode": "existing",
+            },
+            headers=self.headers,
+        )
+        self.assertEqual(status, 400, missing_value)
+        self.assertIn("Dòng 3", missing_value["error"])
+        self.assertIn("thiếu Bảng", missing_value["error"])
+
+        status, bad_mode, _ = self.api(
+            "POST",
+            f"/api/tournaments/{tid}/import/preview",
+            body={"text": existing_text, "mode": "something-else"},
+            headers=self.headers,
+        )
+        self.assertEqual(status, 400, bad_mode)
+        self.assertIn("Chế độ nhập", bad_mode["error"])
+
 
 class MatchAndQrTests(FixBase):
     def setUp(self):
@@ -1383,16 +1493,17 @@ class TournamentLifecycleFixesTests(FixBase):
         self.assertEqual(status, 200, list_body)
         self.assertEqual(next(t for t in list_body if t["id"] == tid)["status"], "completed")
 
-        # Completed tournaments lock edits/scheduling but still allow score edits.
+        # Completed tournaments allow editing descriptive info but lock result-affecting fields.
         status, body, _ = self.api(
             "PUT", f"/api/tournaments/{tid}", body={"name": "Đổi tên"}, headers=self.headers
         )
-        self.assertEqual(status, 400, body)
-        self.assertIn("đã kết thúc", body["error"])
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["name"], "Đổi tên")
         status, body, _ = self.api(
             "PUT", f"/api/tournaments/{tid}", body={"groupCount": 1}, headers=self.headers
         )
         self.assertEqual(status, 400, body)
+        self.assertIn("đã kết thúc", body["error"])
         status, body, _ = self.api(
             "POST",
             f"/api/tournaments/{tid}/matches",
@@ -1495,6 +1606,877 @@ class TournamentLifecycleFixesTests(FixBase):
             "DELETE", f"/api/tournaments/{tid}", headers=self.headers
         )
         self.assertEqual(status, 404, body)
+
+
+class NewBugListFixesTests(FixBase):
+    """Covers the 24/12/2026 production bug list (categories, scores, teams, members, public)."""
+
+    def setUp(self):
+        self.club = self.create_club(suffix="bugs" + uuid.uuid4().hex[:4])
+        self.club_id = self.club["club"]["id"]
+        self.headers, _ = self.admin_headers(self.club)
+
+    def _detail(self, tid):
+        status, detail, _ = self.api("GET", f"/api/tournaments/{tid}", headers=self.headers)
+        self.assertEqual(status, 200, detail)
+        return detail
+
+    def _start(self, tid):
+        status, body, _ = self.api(
+            "POST", f"/api/tournaments/{tid}/start", headers=self.headers
+        )
+        self.assertEqual(status, 200, body)
+        return body
+
+    def _create_member(self, name, gender=""):
+        status, member, _ = self.api(
+            "POST",
+            f"/api/clubs/{self.club_id}/members",
+            body={"name": name, "gender": gender},
+            headers=self.headers,
+        )
+        self.assertEqual(status, 201, member)
+        return member
+
+    def _add_guest_team(self, tid, group_id, name, category_id=None):
+        body = {
+            "name": name,
+            "groupId": group_id,
+            "player1Name": f"{name} 1",
+            "player2Name": f"{name} 2",
+        }
+        if category_id is not None:
+            body["categoryId"] = category_id
+        status, team, _ = self.api(
+            "POST", f"/api/tournaments/{tid}/teams", body=body, headers=self.headers
+        )
+        self.assertEqual(status, 201, team)
+        return team
+
+    def _add_group_match(self, tid, group_id, team1_id, team2_id, category_id=None):
+        body = {
+            "groupId": group_id,
+            "stage": "group",
+            "roundName": "Vòng bảng",
+            "team1Id": team1_id,
+            "team2Id": team2_id,
+        }
+        if category_id is not None:
+            body["categoryId"] = category_id
+        status, match, _ = self.api(
+            "POST", f"/api/tournaments/{tid}/matches", body=body, headers=self.headers
+        )
+        self.assertEqual(status, 201, match)
+        return match
+
+    def _score(self, tid, mid, score, winner_id):
+        return self.api(
+            "PUT",
+            f"/api/tournaments/{tid}/matches/{mid}",
+            body={"score": score, "winnerTeamId": winner_id},
+            headers=self.headers,
+        )
+
+    def test_multicategory_categories_scoping_and_gender_validation(self):
+        male1 = self._create_member("Nam Một", "male")
+        male2 = self._create_member("Nam Hai", "male")
+        female1 = self._create_member("Nữ Một", "female")
+        female2 = self._create_member("Nữ Hai", "female")
+
+        status, tournament, _ = self.api(
+            "POST",
+            f"/api/clubs/{self.club_id}/tournaments",
+            body={
+                "name": "Giải đa hạng mục",
+                "startDate": "2026-01-01",
+                "endDate": "2026-01-02",
+                "categories": [
+                    {
+                        "name": "Đôi nam",
+                        "format": "group_stage_knockout",
+                        "matchType": "doubles",
+                        "pairGender": "male",
+                        "groupCount": 1,
+                    },
+                    {
+                        "name": "Đôi nam nữ",
+                        "format": "knockout",
+                        "matchType": "doubles",
+                        "pairGender": "mixed",
+                        "groupCount": 1,
+                        "hasThirdPlaceMatch": True,
+                        "liveRules": {
+                            "scoringMode": "points",
+                            "pointsToWin": 21,
+                            "winBy": 2,
+                            "cap": 30,
+                            "setsToWin": 2,
+                        },
+                    },
+                ],
+            },
+            headers=self.headers,
+        )
+        self.assertEqual(status, 201, tournament)
+        self.assertEqual(
+            [c["name"] for c in tournament["categories"]], ["Đôi nam", "Đôi nam nữ"]
+        )
+        tid = tournament["id"]
+        detail = self._detail(tid)
+        cat_male = next(c for c in detail["categories"] if c["name"] == "Đôi nam")
+        cat_mixed = next(c for c in detail["categories"] if c["name"] == "Đôi nam nữ")
+        self.assertEqual(cat_male["pairGender"], "male")
+        self.assertEqual(cat_mixed["pairGender"], "mixed")
+        self.assertEqual(cat_mixed["format"], "knockout")
+        self.assertEqual(cat_mixed["matchType"], "doubles")
+        self.assertTrue(cat_mixed["hasThirdPlaceMatch"])
+        self.assertEqual(cat_mixed["liveRules"]["setsToWin"], 2)
+        self.assertEqual(len(detail["groups"]), 2)
+        male_group = next(g for g in detail["groups"] if g["categoryId"] == cat_male["id"])
+        mixed_group = next(g for g in detail["groups"] if g["categoryId"] == cat_mixed["id"])
+
+        # Wrong-gender pairs are blocked by category type.
+        status, body, _ = self.api(
+            "POST",
+            f"/api/tournaments/{tid}/teams",
+            body={
+                "name": "Đôi nam sai giới tính",
+                "categoryId": cat_male["id"],
+                "groupId": male_group["id"],
+                "player1Id": male1["id"],
+                "player2Id": female1["id"],
+            },
+            headers=self.headers,
+        )
+        self.assertEqual(status, 400, body)
+        self.assertIn("chỉ nhận VĐV nam", body["error"])
+
+        status, body, _ = self.api(
+            "POST",
+            f"/api/tournaments/{tid}/teams",
+            body={
+                "name": "Đôi nam nữ cùng giới",
+                "categoryId": cat_mixed["id"],
+                "groupId": mixed_group["id"],
+                "player1Id": male1["id"],
+                "player2Id": male2["id"],
+            },
+            headers=self.headers,
+        )
+        self.assertEqual(status, 400, body)
+        self.assertIn("1 VĐV nam và 1 VĐV nữ", body["error"])
+
+        status, male_team, _ = self.api(
+            "POST",
+            f"/api/tournaments/{tid}/teams",
+            body={
+                "name": "Đôi nam hợp lệ",
+                "categoryId": cat_male["id"],
+                "groupId": male_group["id"],
+                "player1Id": male1["id"],
+                "player2Id": male2["id"],
+            },
+            headers=self.headers,
+        )
+        self.assertEqual(status, 201, male_team)
+        status, mixed_team1, _ = self.api(
+            "POST",
+            f"/api/tournaments/{tid}/teams",
+            body={
+                "name": "Đôi nam nữ 1",
+                "categoryId": cat_mixed["id"],
+                "groupId": mixed_group["id"],
+                "player1Id": male1["id"],
+                "player2Id": female1["id"],
+            },
+            headers=self.headers,
+        )
+        self.assertEqual(status, 201, mixed_team1)
+        status, mixed_team2, _ = self.api(
+            "POST",
+            f"/api/tournaments/{tid}/teams",
+            body={
+                "name": "Đôi nam nữ 2",
+                "categoryId": cat_mixed["id"],
+                "groupId": mixed_group["id"],
+                "player1Id": male2["id"],
+                "player2Id": female2["id"],
+            },
+            headers=self.headers,
+        )
+        self.assertEqual(status, 201, mixed_team2)
+        self.assertEqual(mixed_team1["categoryId"], cat_mixed["id"])
+        self.assertEqual(mixed_team1["gender"], "mixed")
+
+        # Cross-category pairing is rejected; same-category match succeeds.
+        status, body, _ = self.api(
+            "POST",
+            f"/api/tournaments/{tid}/matches",
+            body={
+                "categoryId": cat_mixed["id"],
+                "groupId": mixed_group["id"],
+                "stage": "group",
+                "roundName": "Vòng bảng",
+                "team1Id": mixed_team1["id"],
+                "team2Id": male_team["id"],
+            },
+            headers=self.headers,
+        )
+        self.assertEqual(status, 400, body)
+        self.assertIn("thuộc hạng mục khác", body["error"])
+        match = self._add_group_match(
+            tid,
+            mixed_group["id"],
+            mixed_team1["id"],
+            mixed_team2["id"],
+            category_id=cat_mixed["id"],
+        )
+        self.assertEqual(match["categoryId"], cat_mixed["id"])
+
+        # Category CRUD rules.
+        status, body, _ = self.api(
+            "POST",
+            f"/api/tournaments/{tid}/categories",
+            body={"name": "đôi nam", "matchType": "doubles", "pairGender": "male"},
+            headers=self.headers,
+        )
+        self.assertEqual(status, 400, body)
+        self.assertIn("đã tồn tại", body["error"])
+
+        status, updated, _ = self.api(
+            "PUT",
+            f"/api/tournaments/{tid}/categories/{cat_male['id']}",
+            body={
+                "name": "Đôi nam hạng B",
+                "matchType": "doubles",
+                "pairGender": "male",
+                "level": "B",
+            },
+            headers=self.headers,
+        )
+        self.assertEqual(status, 200, updated)
+        self.assertEqual(updated["name"], "Đôi nam hạng B")
+        self.assertEqual(updated["level"], "B")
+
+        status, body, _ = self.api(
+            "POST",
+            f"/api/tournaments/{tid}/categories",
+            body={"name": "Đơn nữ", "matchType": "singles", "pairGender": "mixed"},
+            headers=self.headers,
+        )
+        self.assertEqual(status, 400, body)
+        self.assertIn("Thể thức 1-1", body["error"])
+
+        # A category with teams cannot be deleted; an empty one can.
+        status, body, _ = self.api(
+            "DELETE", f"/api/tournaments/{tid}/categories/{cat_mixed['id']}", headers=self.headers
+        )
+        self.assertEqual(status, 400, body)
+        self.assertIn("đã có đội hoặc trận đấu", body["error"])
+        status, extra, _ = self.api(
+            "POST",
+            f"/api/tournaments/{tid}/categories",
+            body={"name": "Đôi nữ", "matchType": "doubles", "pairGender": "female"},
+            headers=self.headers,
+        )
+        self.assertEqual(status, 201, extra)
+        self.assertEqual(extra["pairGender"], "female")
+        status, body, _ = self.api(
+            "DELETE", f"/api/tournaments/{tid}/categories/{extra['id']}", headers=self.headers
+        )
+        self.assertEqual(status, 204, body)
+
+    def test_team_edit_delete_and_third_place_match(self):
+        tournament = self.create_tournament(
+            self.club_id,
+            self.headers,
+            name="Giải knockout có tranh ba",
+            format="knockout",
+            matchType="doubles",
+            groupCount=1,
+            hasThirdPlaceMatch=True,
+        )
+        self.assertTrue(tournament["hasThirdPlaceMatch"])
+        tid = tournament["id"]
+        detail = self._detail(tid)
+        group_id = detail["groups"][0]["id"]
+        teams = [self._add_guest_team(tid, group_id, name) for name in ("K1", "K2", "K3", "K4")]
+        extra = self._add_guest_team(tid, group_id, "Đội chưa xếp")
+
+        # Admin can rename a team.
+        status, updated, _ = self.api(
+            "PUT",
+            f"/api/tournaments/{tid}/teams/{teams[0]['id']}",
+            body={"name": "K1 Đổi Tên"},
+            headers=self.headers,
+        )
+        self.assertEqual(status, 200, updated)
+        self.assertEqual(updated["name"], "K1 Đổi Tên")
+        teams[0]["name"] = "K1 Đổi Tên"
+
+        # Team without matches can be deleted.
+        status, body, _ = self.api(
+            "DELETE", f"/api/tournaments/{tid}/teams/{extra['id']}", headers=self.headers
+        )
+        self.assertEqual(status, 204, body)
+        detail = self._detail(tid)
+        self.assertNotIn(extra["id"], [t["id"] for t in detail["teams"]])
+
+        self._start(tid)
+        status, schedule, _ = self.api(
+            "POST", f"/api/tournaments/{tid}/auto-schedule", headers=self.headers
+        )
+        self.assertEqual(status, 200, schedule)
+        detail = self._detail(tid)
+        self.assertEqual(
+            sorted(m["stage"] for m in detail["matches"]),
+            ["final", "semi_final", "semi_final", "third_place"],
+        )
+        semis = sorted(
+            [m for m in detail["matches"] if m["stage"] == "semi_final"],
+            key=lambda m: m["orderIndex"],
+        )
+        final = next(m for m in detail["matches"] if m["stage"] == "final")
+        third = next(m for m in detail["matches"] if m["stage"] == "third_place")
+        self.assertEqual(len(semis), 2)
+
+        status, body, _ = self._score(tid, semis[0]["id"], "21-15", semis[0]["team1Id"])
+        self.assertEqual(status, 200, body)
+        # A team with a completed match cannot be deleted.
+        status, body, _ = self.api(
+            "DELETE",
+            f"/api/tournaments/{tid}/teams/{semis[0]['team1Id']}",
+            headers=self.headers,
+        )
+        self.assertEqual(status, 400, body)
+        self.assertIn("đã có kết quả thi đấu", body["error"])
+
+        status, body, _ = self._score(tid, semis[1]["id"], "12-21", semis[1]["team2Id"])
+        self.assertEqual(status, 200, body)
+        detail = self._detail(tid)
+        semis = sorted(
+            [m for m in detail["matches"] if m["stage"] == "semi_final"],
+            key=lambda m: m["orderIndex"],
+        )
+        final = next(m for m in detail["matches"] if m["stage"] == "final")
+        third = next(m for m in detail["matches"] if m["stage"] == "third_place")
+        expected_losers = {
+            m["team2Id"] if m["winnerTeamId"] == m["team1Id"] else m["team1Id"]
+            for m in semis
+        }
+        self.assertEqual({third["team1Id"], third["team2Id"]}, expected_losers)
+        self.assertIsNotNone(final["team1Id"])
+        self.assertIsNotNone(final["team2Id"])
+
+        names = {t["id"]: t["name"] for t in detail["teams"]}
+        third_winner_id = third["team1Id"]
+        status, body, _ = self._score(tid, third["id"], "21-18", third_winner_id)
+        self.assertEqual(status, 200, body)
+        final_winner_id = final["team1Id"]
+        final_loser_id = final["team2Id"]
+        status, body, _ = self._score(tid, final["id"], "21-19", final_winner_id)
+        self.assertEqual(status, 200, body)
+
+        detail = self._detail(tid)
+        self.assertEqual(detail["tournament"]["status"], "completed")
+        self.assertEqual(detail["tournament"]["championTeam"], names[final_winner_id])
+        self.assertEqual(detail["tournament"]["runnerUpTeam"], names[final_loser_id])
+        self.assertEqual(detail["tournament"]["thirdPlaceTeam"], names[third_winner_id])
+        category = detail["categories"][0]
+        self.assertEqual(category["thirdPlaceTeam"], names[third_winner_id])
+        self.assertEqual(category["championTeam"], names[final_winner_id])
+
+    def test_no_third_place_match_records_joint_third(self):
+        tournament = self.create_tournament(
+            self.club_id,
+            self.headers,
+            name="Giải knockout không tranh ba",
+            format="knockout",
+            matchType="doubles",
+            groupCount=1,
+            hasThirdPlaceMatch=False,
+        )
+        tid = tournament["id"]
+        detail = self._detail(tid)
+        group_id = detail["groups"][0]["id"]
+        for name in ("J1", "J2", "J3", "J4"):
+            self._add_guest_team(tid, group_id, name)
+        self._start(tid)
+        status, schedule, _ = self.api(
+            "POST", f"/api/tournaments/{tid}/auto-schedule", headers=self.headers
+        )
+        self.assertEqual(status, 200, schedule)
+        self.assertEqual(schedule["created"], 3)
+        detail = self._detail(tid)
+        self.assertFalse(any(m["stage"] == "third_place" for m in detail["matches"]))
+        semis = sorted(
+            [m for m in detail["matches"] if m["stage"] == "semi_final"],
+            key=lambda m: m["orderIndex"],
+        )
+        for semi in semis:
+            status, body, _ = self._score(tid, semi["id"], "21-10", semi["team1Id"])
+            self.assertEqual(status, 200, body)
+        detail = self._detail(tid)
+        final = next(m for m in detail["matches"] if m["stage"] == "final")
+        status, body, _ = self._score(tid, final["id"], "21-14", final["team1Id"])
+        self.assertEqual(status, 200, body)
+        detail = self._detail(tid)
+        self.assertEqual(detail["tournament"]["status"], "completed")
+        self.assertTrue(detail["tournament"]["thirdPlaceTeam"].startswith("Đồng hạng ba"))
+        self.assertTrue(
+            detail["categories"][0]["thirdPlaceTeam"].startswith("Đồng hạng ba")
+        )
+
+    def test_invalid_scores_blocked_and_multiset_edit_recalculates(self):
+        tournament = self.create_tournament(
+            self.club_id,
+            self.headers,
+            name="Giải 3 ván kiểm tra tỉ số",
+            groupCount=1,
+            liveRules={
+                "scoringMode": "points",
+                "pointsToWin": 21,
+                "winBy": 2,
+                "cap": 30,
+                "setsToWin": 2,
+            },
+        )
+        tid = tournament["id"]
+        detail = self._detail(tid)
+        group_id = detail["groups"][0]["id"]
+        team1 = self._add_guest_team(tid, group_id, "Cặp 1")
+        team2 = self._add_guest_team(tid, group_id, "Cặp 2")
+        match = self._add_group_match(tid, group_id, team1["id"], team2["id"])
+        mid = match["id"]
+        self._start(tid)
+
+        for invalid, expected in (
+            ("1-0", "không hợp lệ"),
+            ("21-20", "không hợp lệ"),
+            ("20-18", "không hợp lệ"),
+            ("21-15", "chưa hợp lệ để kết thúc trận"),
+            ("21-15,21-10,21-5", "đã kết thúc sau ván 2"),
+            ("21-15,15-21", "chưa hợp lệ để kết thúc trận"),
+        ):
+            status, body, _ = self._score(tid, mid, invalid, team1["id"])
+            self.assertEqual(status, 400, (invalid, body))
+            self.assertIn(expected, body["error"], (invalid, body))
+
+        detail = self._detail(tid)
+        stored = next(m for m in detail["matches"] if m["id"] == mid)
+        self.assertEqual(stored["status"], "pending")
+        self.assertEqual(stored["score"], "Chưa đấu")
+        self.assertIsNone(stored["winnerTeamId"])
+
+        status, body, _ = self._score(tid, mid, "21-15,19-21,21-10", team1["id"])
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["score"], "21-15,19-21,21-10")
+        self.assertEqual(body["winnerTeamId"], team1["id"])
+        self.assertEqual(body["status"], "completed")
+
+        # Editing all sets of a played best-of-3 flips the winner and recalculates table.
+        status, body, _ = self._score(tid, mid, "10-21,21-15,17-21", team2["id"])
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["score"], "10-21,21-15,17-21")
+        self.assertEqual(body["winnerTeamId"], team2["id"])
+        detail = self._detail(tid)
+        stats1 = next(t for t in detail["teams"] if t["id"] == team1["id"])
+        stats2 = next(t for t in detail["teams"] if t["id"] == team2["id"])
+        self.assertEqual(stats1["matchesLost"], 1)
+        self.assertEqual(stats1["matchesWon"], 0)
+        self.assertEqual(stats2["matchesLost"], 0)
+        self.assertEqual(stats2["matchesWon"], 1)
+        self.assertEqual(stats2["points"], 3)
+        self.assertEqual(stats1["points"], 1)
+        self.assertEqual(stats1["pointDifference"], -9)
+        self.assertEqual(stats2["pointDifference"], 9)
+
+        # A contradicting winner is still rejected and the stored result is untouched.
+        status, body, _ = self._score(tid, mid, "10-21,21-15,17-21", team1["id"])
+        self.assertEqual(status, 400, body)
+        self.assertIn("Đội thắng không khớp với tỉ số", body["error"])
+        detail = self._detail(tid)
+        stored = next(m for m in detail["matches"] if m["id"] == mid)
+        self.assertEqual(stored["score"], "10-21,21-15,17-21")
+
+    def test_category_level_accepts_numeric_ranks_and_rejects_too_long(self):
+        status, tournament, _ = self.api(
+            "POST",
+            f"/api/clubs/{self.club_id}/tournaments",
+            body={
+                "name": "Giải hạng số",
+                "startDate": "2026-01-01",
+                "endDate": "2026-01-02",
+                "categories": [
+                    {
+                        "format": "group_stage_knockout",
+                        "matchType": "doubles",
+                        "pairGender": "male",
+                        "level": "2",
+                        "groupCount": 1,
+                    },
+                    {
+                        "format": "group_stage_knockout",
+                        "matchType": "doubles",
+                        "pairGender": "mixed",
+                        "level": "Hạng 3",
+                        "groupCount": 1,
+                    },
+                ],
+            },
+            headers=self.headers,
+        )
+        self.assertEqual(status, 201, tournament)
+        cats = tournament["categories"]
+        self.assertEqual(
+            [c["name"] for c in cats], ["Đôi nam hạng 2", "Đôi nam nữ hạng 3"]
+        )
+        self.assertEqual([c["level"] for c in cats], ["2", "3"])
+
+        tid = tournament["id"]
+        status, updated, _ = self.api(
+            "PUT",
+            f"/api/tournaments/{tid}/categories/{cats[0]['id']}",
+            body={
+                "name": "Đôi nam hạng 4",
+                "matchType": "doubles",
+                "pairGender": "male",
+                "level": "Hạng 4",
+            },
+            headers=self.headers,
+        )
+        self.assertEqual(status, 200, updated)
+        self.assertEqual(updated["level"], "4")
+        status, body, _ = self.api(
+            "PUT",
+            f"/api/tournaments/{tid}/categories/{cats[0]['id']}",
+            body={
+                "name": "Đôi nam hạng dài",
+                "matchType": "doubles",
+                "pairGender": "male",
+                "level": "x" * 21,
+            },
+            headers=self.headers,
+        )
+        self.assertEqual(status, 400, body)
+        self.assertIn("tối đa 20 ký tự", body["error"])
+
+    def test_duplicate_athlete_across_categories_blocked_in_schedule_and_live(self):
+        an = self._create_member("An", "male")
+        tuan = self._create_member("Tuấn", "male")
+        binh = self._create_member("Bình", "male")
+        cuong = self._create_member("Cường", "male")
+        dung = self._create_member("Dũng", "male")
+        hung = self._create_member("Hùng", "male")
+        nu = self._create_member("Nữ", "female")
+        lan = self._create_member("Lan", "female")
+        hoa = self._create_member("Hoa", "female")
+
+        status, tournament, _ = self.api(
+            "POST",
+            f"/api/clubs/{self.club_id}/tournaments",
+            body={
+                "name": "Giải trùng VĐV",
+                "startDate": "2026-01-01",
+                "endDate": "2026-01-02",
+                "categories": [
+                    {
+                        "name": "Đôi nam",
+                        "format": "group_stage_knockout",
+                        "matchType": "doubles",
+                        "pairGender": "male",
+                        "groupCount": 1,
+                    },
+                    {
+                        "name": "Đôi nam nữ",
+                        "format": "group_stage_knockout",
+                        "matchType": "doubles",
+                        "pairGender": "mixed",
+                        "groupCount": 1,
+                    },
+                ],
+            },
+            headers=self.headers,
+        )
+        self.assertEqual(status, 201, tournament)
+        tid = tournament["id"]
+        detail = self._detail(tid)
+        cat_male = next(c for c in detail["categories"] if c["name"] == "Đôi nam")
+        cat_mixed = next(c for c in detail["categories"] if c["name"] == "Đôi nam nữ")
+        male_group = next(g for g in detail["groups"] if g["categoryId"] == cat_male["id"])
+        mixed_group = next(g for g in detail["groups"] if g["categoryId"] == cat_mixed["id"])
+
+        def add_team(name, category, group, p1, p2):
+            status, team, _ = self.api(
+                "POST",
+                f"/api/tournaments/{tid}/teams",
+                body={
+                    "name": name,
+                    "categoryId": category["id"],
+                    "groupId": group["id"],
+                    "player1Id": p1["id"],
+                    "player2Id": p2["id"],
+                },
+                headers=self.headers,
+            )
+            self.assertEqual(status, 201, team)
+            return team
+
+        male1 = add_team("Đôi nam 1", cat_male, male_group, an, tuan)
+        male2 = add_team("Đôi nam 2", cat_male, male_group, binh, cuong)
+        mixed1 = add_team("Đôi nam nữ 1", cat_mixed, mixed_group, dung, lan)
+        mixed2 = add_team("Đôi nam nữ 2", cat_mixed, mixed_group, hung, hoa)
+
+        status, male_match, _ = self.api(
+            "POST",
+            f"/api/tournaments/{tid}/matches",
+            body={
+                "categoryId": cat_male["id"],
+                "groupId": male_group["id"],
+                "stage": "group",
+                "roundName": "Vòng bảng",
+                "team1Id": male1["id"],
+                "team2Id": male2["id"],
+                "scheduledAt": "08:00",
+            },
+            headers=self.headers,
+        )
+        self.assertEqual(status, 201, male_match)
+        status, mixed_match, _ = self.api(
+            "POST",
+            f"/api/tournaments/{tid}/matches",
+            body={
+                "categoryId": cat_mixed["id"],
+                "groupId": mixed_group["id"],
+                "stage": "group",
+                "roundName": "Vòng bảng",
+                "team1Id": mixed1["id"],
+                "team2Id": mixed2["id"],
+                "scheduledAt": "08:10",
+            },
+            headers=self.headers,
+        )
+        self.assertEqual(status, 201, mixed_match)
+
+        # Editing the mixed pair to reuse An at 08:10 conflicts with male pair at 08:00.
+        status, body, _ = self.api(
+            "PUT",
+            f"/api/tournaments/{tid}/teams/{mixed1['id']}",
+            body={"player1Id": an["id"], "player2Id": lan["id"]},
+            headers=self.headers,
+        )
+        self.assertEqual(status, 400, body)
+        self.assertIn("Trùng vận động viên", body["error"])
+        self.assertIn("An", body["error"])
+
+        # Scheduling a new mixed match sharing An at the same 08:00 slot is blocked.
+        mixed3 = add_team("Đôi nam nữ 3", cat_mixed, mixed_group, an, nu)
+        for scheduled_at in ("08:00",):
+            status, body, _ = self.api(
+                "POST",
+                f"/api/tournaments/{tid}/matches",
+                body={
+                    "categoryId": cat_mixed["id"],
+                    "groupId": mixed_group["id"],
+                    "stage": "group",
+                    "roundName": "Vòng bảng",
+                    "team1Id": mixed3["id"],
+                    "team2Id": mixed2["id"],
+                    "scheduledAt": scheduled_at,
+                },
+                headers=self.headers,
+            )
+            self.assertEqual(status, 400, body)
+            self.assertIn("Trùng vận động viên", body["error"])
+            self.assertIn("An", body["error"])
+
+        # Different time slot is allowed, but starting both matches live at once is not.
+        status, mixed_late, _ = self.api(
+            "POST",
+            f"/api/tournaments/{tid}/matches",
+            body={
+                "categoryId": cat_mixed["id"],
+                "groupId": mixed_group["id"],
+                "stage": "group",
+                "roundName": "Vòng bảng",
+                "team1Id": mixed3["id"],
+                "team2Id": mixed2["id"],
+                "scheduledAt": "10:00",
+            },
+            headers=self.headers,
+        )
+        self.assertEqual(status, 201, mixed_late)
+        self._start(tid)
+        status, live1, _ = self.api(
+            "POST",
+            f"/api/clubs/{self.club_id}/live",
+            body={"kind": "tournament", "tournamentMatchId": male_match["id"]},
+            headers=self.headers,
+        )
+        self.assertEqual(status, 201, live1)
+        status, body, _ = self.api(
+            "POST",
+            f"/api/clubs/{self.club_id}/live",
+            body={"kind": "tournament", "tournamentMatchId": mixed_late["id"]},
+            headers=self.headers,
+        )
+        self.assertEqual(status, 409, body)
+        self.assertIn("Trùng vận động viên", body["error"])
+        self.assertIn("An", body["error"])
+
+    def test_club_phone_member_delete_gender_and_public_visibility(self):
+        # Club phone is returned on create and persists after update/reload.
+        status, admin_club, _ = self.api(
+            "GET", f"/api/clubs/{self.club_id}/admin", headers=self.headers
+        )
+        self.assertEqual(status, 200, admin_club)
+        self.assertEqual(admin_club["phone"], "0900000001")
+        status, updated, _ = self.api(
+            "PUT",
+            f"/api/clubs/{self.club_id}",
+            body={"phone": "0912345678"},
+            headers=self.headers,
+        )
+        self.assertEqual(status, 200, updated)
+        self.assertEqual(updated["phone"], "0912345678")
+        status, admin_club, _ = self.api(
+            "GET", f"/api/clubs/{self.club_id}/admin", headers=self.headers
+        )
+        self.assertEqual(admin_club["phone"], "0912345678")
+
+        # Members store gender and can be edited.
+        m_male = self._create_member("Thành viên Nam", "male")
+        m_female = self._create_member("Thành viên Nữ", "female")
+        self.assertEqual(m_male["gender"], "male")
+        status, edited, _ = self.api(
+            "PUT",
+            f"/api/clubs/{self.club_id}/members/{m_female['id']}",
+            body={"gender": "other"},
+            headers=self.headers,
+        )
+        self.assertEqual(status, 200, edited)
+        self.assertEqual(edited["gender"], "other")
+        status, body, _ = self.api(
+            "PUT",
+            f"/api/clubs/{self.club_id}/members/{m_female['id']}",
+            body={"gender": "khong-hop-le"},
+            headers=self.headers,
+        )
+        self.assertEqual(status, 400, body)
+        status, edited, _ = self.api(
+            "PUT",
+            f"/api/clubs/{self.club_id}/members/{m_female['id']}",
+            body={"gender": "female"},
+            headers=self.headers,
+        )
+        self.assertEqual(status, 200, edited)
+
+        # Member without history can be hard-deleted.
+        m_free = self._create_member("Thành viên tạm")
+        status, body, _ = self.api(
+            "DELETE",
+            f"/api/clubs/{self.club_id}/members/{m_free['id']}",
+            headers=self.headers,
+        )
+        self.assertEqual(status, 204, body)
+        status, members, _ = self.api(
+            "GET", f"/api/clubs/{self.club_id}/members", headers=self.headers
+        )
+        self.assertNotIn(m_free["id"], [m["id"] for m in members])
+
+        # Member in a tournament team is protected from deletion.
+        tournament = self.create_tournament(
+            self.club_id, self.headers, name="Giải bảo toàn lịch sử", groupCount=1
+        )
+        tid = tournament["id"]
+        detail = self._detail(tid)
+        group_id = detail["groups"][0]["id"]
+        status, team, _ = self.api(
+            "POST",
+            f"/api/tournaments/{tid}/teams",
+            body={
+                "name": "Đội có VĐV",
+                "groupId": group_id,
+                "player1Id": m_male["id"],
+                "player2Id": m_female["id"],
+            },
+            headers=self.headers,
+        )
+        self.assertEqual(status, 201, team)
+        status, body, _ = self.api(
+            "DELETE",
+            f"/api/clubs/{self.club_id}/members/{m_male['id']}",
+            headers=self.headers,
+        )
+        self.assertEqual(status, 400, body)
+        self.assertIn("không thể xóa", body["error"])
+        self.assertIn("Tạm nghỉ", body["error"])
+
+        # Member with club match history is also protected.
+        m_match_a = self._create_member("VĐV trận A", "male")
+        m_match_b = self._create_member("VĐV trận B", "male")
+        status, club_match, _ = self.api(
+            "POST",
+            f"/api/clubs/{self.club_id}/matches",
+            body={
+                "matchType": "doubles",
+                "team1Player1Id": m_match_a["id"],
+                "team2Player1Id": m_match_b["id"],
+                "team1Name": "A",
+                "team2Name": "B",
+                "detailScore": "21-15",
+                "winnerTeam": 1,
+                "lossFeePerPlayer": 0,
+            },
+            headers=self.headers,
+        )
+        self.assertEqual(status, 201, club_match)
+        status, body, _ = self.api(
+            "DELETE",
+            f"/api/clubs/{self.club_id}/members/{m_match_a['id']}",
+            headers=self.headers,
+        )
+        self.assertEqual(status, 400, body)
+        self.assertIn("không thể xóa", body["error"])
+
+        # Private club blocks unauthenticated tournament reads; public club allows them.
+        slug = self.club["club"]["slug"]
+        status, body, _ = self.api("GET", f"/api/clubs/{self.club_id}/tournaments")
+        self.assertEqual(status, 401, body)
+        status, body, _ = self.api("GET", f"/api/tournaments/{tid}")
+        self.assertEqual(status, 401, body)
+        status, public_body, _ = self.api("GET", f"/api/clubs/slug/{slug}")
+        self.assertEqual(status, 200, public_body)
+        self.assertFalse(public_body["isPublic"])
+        self.assertEqual(public_body["phone"], "0912345678")
+
+        status, updated, _ = self.api(
+            "PUT",
+            f"/api/clubs/{self.club_id}",
+            body={"isPublic": True},
+            headers=self.headers,
+        )
+        self.assertEqual(status, 200, updated)
+        self.assertTrue(updated["isPublic"])
+        status, body, _ = self.api("GET", f"/api/clubs/{self.club_id}/tournaments")
+        self.assertEqual(status, 200, body)
+        status, detail, _ = self.api("GET", f"/api/tournaments/{tid}")
+        self.assertEqual(status, 200, detail)
+        self.assertEqual(detail["tournament"]["id"], tid)
+        self.assertEqual(len(detail["teams"]), 1)
+        status, public_body, _ = self.api("GET", f"/api/clubs/slug/{slug}")
+        self.assertTrue(public_body["isPublic"])
+        self.assertEqual(public_body["phone"], "0912345678")
+
+        status, updated, _ = self.api(
+            "PUT",
+            f"/api/clubs/{self.club_id}",
+            body={"isPublic": False},
+            headers=self.headers,
+        )
+        self.assertEqual(status, 200, updated)
+        status, body, _ = self.api("GET", f"/api/tournaments/{tid}")
+        self.assertEqual(status, 401, body)
 
 
 if __name__ == "__main__":

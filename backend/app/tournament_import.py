@@ -37,6 +37,12 @@ _HEADER_ALIASES = {
     "stt": "_ignore",
     "no": "_ignore",
     "index": "_ignore",
+    "bang": "group",
+    "bang dau": "group",
+    "ten bang": "group",
+    "nhom": "group",
+    "nhom bang": "group",
+    "group": "group",
 }
 
 _GENDER_ALIASES = {
@@ -88,6 +94,18 @@ def normalize_gender(value: str | None) -> str | None:
 
 def _clean_name(value: str) -> str:
     return re.sub(r"\s+", " ", str(value or "").replace("\u00a0", " ")).strip()
+
+
+def normalize_group_name(value: str | None) -> str | None:
+    raw = _clean_name(value or "")
+    if not raw:
+        return None
+    key = _header_key(raw)
+    prefixed = re.fullmatch(r"(?:bang|nhom|group)\s+(.+)", key)
+    suffix = prefixed.group(1).strip() if prefixed else key
+    if re.fullmatch(r"[a-z0-9]{1,2}", suffix):
+        return f"Bảng {suffix.upper()}"
+    return raw[:50]
 
 
 def _local(tag: str) -> str:
@@ -181,7 +199,11 @@ def _parse_delimited(text: str) -> list[list[str]]:
     return [[cell.strip() for cell in row] for row in reader if any(str(cell).strip() for cell in row)]
 
 
-def _extract_players(rows: list[list[str]]) -> tuple[list[dict], list[str]]:
+def _extract_players(
+    rows: list[list[str]],
+    *,
+    require_group: bool = False,
+) -> tuple[list[dict], list[str]]:
     if not rows:
         raise ImportValidationError("Không tìm thấy dữ liệu VĐV trong nội dung nhập.")
 
@@ -203,9 +225,15 @@ def _extract_players(rows: list[list[str]]) -> tuple[list[dict], list[str]]:
     level_col = next((idx for idx, key in columns.items() if key == "level"), None)
     gender_col = next((idx for idx, key in columns.items() if key == "gender"), None)
     phone_col = next((idx for idx, key in columns.items() if key == "phone"), None)
+    group_col = next((idx for idx, key in columns.items() if key == "group"), None)
     if name_col is None:
         raise ImportValidationError(
             "Không tìm thấy cột Tên VĐV. Cần cột Tên, Trình độ (A/B/C/D) và Giới tính."
+        )
+    if require_group and group_col is None:
+        raise ImportValidationError(
+            "Chế độ 'Đã có sẵn bảng đấu' cần cột 'Bảng' trong file/danh sách "
+            "(ví dụ: A, B hoặc Bảng A, Bảng B)."
         )
 
     players: list[dict] = []
@@ -222,6 +250,8 @@ def _extract_players(rows: list[list[str]]) -> tuple[list[dict], list[str]]:
         raw_level = pick(level_col)
         raw_gender = pick(gender_col)
         phone = pick(phone_col) or None
+        raw_group = pick(group_col)
+        group = normalize_group_name(raw_group)
 
         row_errors: list[str] = []
         if not name:
@@ -238,6 +268,10 @@ def _extract_players(rows: list[list[str]]) -> tuple[list[dict], list[str]]:
             row_errors.append("thiếu Giới tính (Nam/Nữ/Khác)")
         elif gender is None:
             row_errors.append(f"Giới tính '{raw_gender}' không hợp lệ (chỉ nhận Nam, Nữ hoặc Khác)")
+        if require_group and not group:
+            row_errors.append("thiếu Bảng")
+        elif len(_clean_name(raw_group)) > 50:
+            row_errors.append("Tên bảng quá dài (tối đa 50 ký tự)")
 
         if row_errors:
             errors.append(f"Dòng {row_index}: " + "; ".join(row_errors))
@@ -254,6 +288,7 @@ def _extract_players(rows: list[list[str]]) -> tuple[list[dict], list[str]]:
                 "level": level,
                 "gender": gender,
                 "phone": phone,
+                "group": group,
                 "row": row_index,
             }
         )
@@ -272,6 +307,7 @@ def parse_players(
     filename: str | None = None,
     text: str | None = None,
     base64_content: str | None = None,
+    require_group: bool = False,
 ) -> list[dict]:
     """Parse players from XLSX (base64) or delimited text (CSV/TSV/pasted)."""
     if base64_content and base64_content.strip():
@@ -289,7 +325,7 @@ def parse_players(
             "Vui lòng dán danh sách (CSV/TSV) hoặc tải lên file .xlsx. "
             "Nội dung cần có các cột: Tên VĐV, Trình độ (A/B/C/D), Giới tính."
         )
-    players, _ = _extract_players(rows)
+    players, _ = _extract_players(rows, require_group=require_group)
     return players
 
 
@@ -413,14 +449,60 @@ def draw_groups(teams: list[dict], group_count: int | None, max_groups: int) -> 
     ]
 
 
+def _natural_group_key(value: str) -> tuple[str, int, str]:
+    match = re.search(r"(\d+)$", value)
+    if match:
+        return (value[: match.start()].strip().lower(), int(match.group(1)), value.lower())
+    return (value.lower(), 0, value.lower())
+
+
+def _draw_existing_groups(players: list[dict], max_groups: int) -> list[dict]:
+    grouped: dict[str, tuple[str, list[dict]]] = {}
+    for player in players:
+        name = player.get("group")
+        if not name:
+            raise ImportValidationError(
+                f"Dòng {player.get('row', '?')}: thiếu Bảng cho VĐV '{player.get('name', '')}'."
+            )
+        key = _header_key(name)
+        if key not in grouped:
+            grouped[key] = (name, [])
+        grouped[key][1].append(player)
+    if len(grouped) > max_groups:
+        raise ImportValidationError(
+            f"Số bảng tối đa hiện tại là {max_groups} bảng. "
+            "Có thể cấu hình qua biến môi trường VARENA_MAX_TOURNAMENT_GROUPS."
+        )
+    groups: list[dict] = []
+    for name, pool in sorted(grouped.values(), key=lambda item: _natural_group_key(item[0])):
+        teams = build_balanced_teams(pool)
+        groups.append(
+            {
+                "name": name,
+                "teams": sorted(
+                    teams,
+                    key=lambda team: (-team["strength"], team["name"].lower()),
+                ),
+            }
+        )
+    return groups
+
+
 def build_import_preview(
     players: list[dict],
     *,
     group_count: int | None,
     max_groups: int,
+    mode: str = "auto",
 ) -> dict:
-    teams = build_balanced_teams(players)
-    groups = draw_groups(teams, group_count, max_groups)
+    if mode in ("existing", "preset"):
+        mode = "existing"
+        groups = _draw_existing_groups(players, max_groups)
+        teams = [team for group in groups for team in group["teams"]]
+    else:
+        mode = "auto"
+        teams = build_balanced_teams(players)
+        groups = draw_groups(teams, group_count, max_groups)
     pending_count = sum(1 for team in teams if team["isPending"])
     warnings: list[str] = []
     if pending_count:
@@ -436,7 +518,7 @@ def build_import_preview(
         "pendingTeamCount": pending_count,
         "groupCount": len(groups),
         "maxGroups": max_groups,
-        "mode": "balanced",
+        "mode": mode,
         "levelSummary": {
             level: sum(1 for player in players if player["level"] == level)
             for level in ("A", "B", "C", "D")
@@ -448,3 +530,106 @@ def build_import_preview(
         "groups": groups,
         "warnings": warnings,
     }
+
+
+def _xlsx_sheet_xml(rows: list[list[str]], column_widths: list[int] | None = None) -> str:
+    from xml.sax.saxutils import escape
+
+    cols_xml = ""
+    if column_widths:
+        cols = "".join(
+            f'<col min="{index}" max="{index}" width="{width}" customWidth="1"/>'
+            for index, width in enumerate(column_widths, start=1)
+        )
+        cols_xml = f"<cols>{cols}</cols>"
+    rows_xml = []
+    for row_index, row in enumerate(rows, start=1):
+        cells = []
+        for col_index, value in enumerate(row):
+            col = ""
+            n = col_index + 1
+            while n:
+                n, rem = divmod(n - 1, 26)
+                col = chr(ord("A") + rem) + col
+            style = ' s="1"' if row_index == 1 else ""
+            cells.append(
+                f'<c r="{col}{row_index}" t="inlineStr"{style}>'
+                f'<is><t xml:space="preserve">{escape(str(value or ""))}</t></is></c>'
+            )
+        rows_xml.append(f'<row r="{row_index}">{"".join(cells)}</row>')
+    return (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        f"{cols_xml}<sheetData>{''.join(rows_xml)}</sheetData></worksheet>"
+    )
+
+
+def build_import_template_xlsx() -> bytes:
+    headers = ["Tên VĐV", "Trình độ", "Giới tính", "SĐT", "Bảng"]
+    guide_rows = [
+        ["HƯỚNG DẪN NHẬP DANH SÁCH VĐV"],
+        ["- Mỗi VĐV nhập trên một dòng ở sheet 'Danh sach VDV'."],
+        ["- Cột bắt buộc: Tên VĐV, Trình độ (A/B/C/D), Giới tính (Nam/Nữ/Khác)."],
+        ["- Cột SĐT không bắt buộc."],
+        ["- Cột Bảng dùng cho chế độ 'Đã có sẵn bảng đấu': nhập A, B, C... hoặc Bảng A, Bảng B..."],
+        ["- Với chế độ 'Tự động chia bảng', có thể để trống cột Bảng."],
+        ["- Ví dụ: Nguyễn Văn A | A | Nam | 0900000000 | A"],
+    ]
+    sheet1 = _xlsx_sheet_xml([headers], column_widths=[28, 12, 14, 18, 14])
+    sheet2 = _xlsx_sheet_xml(guide_rows, column_widths=[98])
+    content_types = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+        '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+        '<Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+        '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
+        "</Types>"
+    )
+    root_rels = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
+        "</Relationships>"
+    )
+    workbook = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+        "<sheets>"
+        '<sheet name="Danh sach VDV" sheetId="1" r:id="rId1"/>'
+        '<sheet name="Huong dan" sheetId="2" r:id="rId2"/>'
+        "</sheets></workbook>"
+    )
+    workbook_rels = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
+        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>'
+        '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
+        "</Relationships>"
+    )
+    styles = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        '<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font>'
+        '<font><b/><sz val="11"/><name val="Calibri"/></font></fonts>'
+        '<fills count="1"><fill><patternFill patternType="none"/></fill></fills>'
+        '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>'
+        '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+        '<cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
+        '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs>'
+        "</styleSheet>"
+    )
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("[Content_Types].xml", content_types)
+        archive.writestr("_rels/.rels", root_rels)
+        archive.writestr("xl/workbook.xml", workbook)
+        archive.writestr("xl/_rels/workbook.xml.rels", workbook_rels)
+        archive.writestr("xl/styles.xml", styles)
+        archive.writestr("xl/worksheets/sheet1.xml", sheet1)
+        archive.writestr("xl/worksheets/sheet2.xml", sheet2)
+    return buffer.getvalue()

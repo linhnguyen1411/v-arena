@@ -4,6 +4,7 @@ import {
   Match,
   MatchListOut,
   Tournament,
+  TournamentCategory,
   TournamentGroup,
   TournamentTeam,
   TournamentMatch,
@@ -452,6 +453,14 @@ export const api = {
     return res.json();
   },
 
+  getClubAdmin: async (id: number, token?: string): Promise<Club> => {
+    const res = await apiFetch(`${API_BASE}/clubs/${id}/admin`, {
+      headers: authHeaders(token),
+    });
+    if (!res.ok) await parseError(res, 'Không thể tải thông tin câu lạc bộ');
+    return res.json();
+  },
+
   // Members
   getMembers: async (clubId: number, token?: string): Promise<Member[]> => {
     const res = await apiFetch(`${API_BASE}/clubs/${clubId}/members`, {
@@ -485,6 +494,14 @@ export const api = {
     });
     if (!res.ok) await parseError(res, 'Không thể cập nhật thành viên');
     return res.json();
+  },
+
+  deleteMember: async (clubId: number, memberId: number, token?: string): Promise<void> => {
+    const res = await apiFetch(`${API_BASE}/clubs/${clubId}/members/${memberId}`, {
+      method: 'DELETE',
+      headers: authHeaders(token),
+    });
+    if (!res.ok) await parseError(res, 'Không thể xóa thành viên');
   },
 
   // Matches
@@ -634,6 +651,61 @@ export const api = {
     return res.json();
   },
 
+  updateTournamentTeam: async (tournamentId: number, teamId: number, teamData: any, token?: string): Promise<TournamentTeam> => {
+    const res = await apiFetch(`${API_BASE}/tournaments/${tournamentId}/teams/${teamId}`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        ...authHeaders(token),
+      },
+      body: JSON.stringify(teamData),
+    });
+    if (!res.ok) await parseError(res, 'Không thể cập nhật đội');
+    return res.json();
+  },
+
+  deleteTournamentTeam: async (tournamentId: number, teamId: number, token?: string): Promise<void> => {
+    const res = await apiFetch(`${API_BASE}/tournaments/${tournamentId}/teams/${teamId}`, {
+      method: 'DELETE',
+      headers: authHeaders(token),
+    });
+    if (!res.ok) await parseError(res, 'Không thể xóa đội');
+  },
+
+  createTournamentCategory: async (tournamentId: number, categoryData: any, token?: string): Promise<TournamentCategory> => {
+    const res = await apiFetch(`${API_BASE}/tournaments/${tournamentId}/categories`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...authHeaders(token),
+      },
+      body: JSON.stringify(categoryData),
+    });
+    if (!res.ok) await parseError(res, 'Không thể thêm hạng mục');
+    return res.json();
+  },
+
+  updateTournamentCategory: async (tournamentId: number, categoryId: number, categoryData: any, token?: string): Promise<TournamentCategory> => {
+    const res = await apiFetch(`${API_BASE}/tournaments/${tournamentId}/categories/${categoryId}`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        ...authHeaders(token),
+      },
+      body: JSON.stringify(categoryData),
+    });
+    if (!res.ok) await parseError(res, 'Không thể cập nhật hạng mục');
+    return res.json();
+  },
+
+  deleteTournamentCategory: async (tournamentId: number, categoryId: number, token?: string): Promise<void> => {
+    const res = await apiFetch(`${API_BASE}/tournaments/${tournamentId}/categories/${categoryId}`, {
+      method: 'DELETE',
+      headers: authHeaders(token),
+    });
+    if (!res.ok) await parseError(res, 'Không thể xóa hạng mục');
+  },
+
   addTournamentMatch: async (tournamentId: number, matchData: any, token?: string): Promise<TournamentMatch> => {
     const res = await apiFetch(`${API_BASE}/tournaments/${tournamentId}/matches`, {
       method: 'POST',
@@ -649,14 +721,27 @@ export const api = {
 
   autoScheduleTournament: async (
     tournamentId: number,
-    token?: string
+    token?: string,
+    categoryId?: number | null
   ): Promise<{ created: number; message: string }> => {
-    const res = await apiFetch(`${API_BASE}/tournaments/${tournamentId}/auto-schedule`, {
+    const query = categoryId != null ? `?category_id=${categoryId}` : '';
+    const res = await apiFetch(`${API_BASE}/tournaments/${tournamentId}/auto-schedule${query}`, {
       method: 'POST',
       headers: authHeaders(token),
     });
     if (!res.ok) await parseError(res, 'Không thể xếp trận tự động');
     return res.json();
+  },
+
+  downloadTournamentImportTemplate: async (
+    tournamentId: number,
+    token?: string
+  ): Promise<Blob> => {
+    const res = await apiFetch(`${API_BASE}/tournaments/${tournamentId}/import/template`, {
+      headers: authHeaders(token),
+    });
+    if (!res.ok) await parseError(res, 'Không thể tải file mẫu nhập VĐV');
+    return res.blob();
   },
 
   previewTournamentImport: async (

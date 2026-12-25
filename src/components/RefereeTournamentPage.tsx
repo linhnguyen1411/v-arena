@@ -37,6 +37,21 @@ const STATUS_STYLES: Record<string, string> = {
   draft: 'border-slate-700 bg-slate-900 text-slate-400',
 };
 
+function formatMatchHeader(match: RefereeMatchRow): string {
+  const category = (match.categoryName || '').trim();
+  const group = (match.groupName || '').trim();
+  const round = (match.roundName || '').trim();
+  let schedulePart = '';
+  if (group && round) {
+    schedulePart = round.toLocaleLowerCase('vi').includes(group.toLocaleLowerCase('vi'))
+      ? round
+      : `${group} - ${round}`;
+  } else {
+    schedulePart = group || round;
+  }
+  return [category, schedulePart].filter(Boolean).join(' · ');
+}
+
 export const RefereeTournamentPage: React.FC<RefereeTournamentPageProps> = ({ tournamentId }) => {
   const [session, setSession] = useState<string>(() => getRefereeSession());
   const [workspace, setWorkspace] = useState<RefereeWorkspace | null>(null);
@@ -421,6 +436,9 @@ export const RefereeTournamentPage: React.FC<RefereeTournamentPageProps> = ({ to
                     <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-300">
                       Trận đang diễn ra
                     </p>
+                    <p className="text-[11px] font-semibold text-slate-400 break-words">
+                      {formatMatchHeader(match)}
+                    </p>
                     <p className="text-xs font-semibold text-slate-200 break-words">
                       {match.team1Name} vs {match.team2Name}
                     </p>
@@ -477,9 +495,11 @@ export const RefereeTournamentPage: React.FC<RefereeTournamentPageProps> = ({ to
                   data-testid={`referee-match-card-${match.id}`}
                 >
                   <div className="flex items-center justify-between gap-2 text-[11px]">
-                    <span className="font-bold uppercase tracking-wider text-slate-400">
-                      {match.roundName}
-                      {match.groupName ? ` · ${match.groupName}` : ''}
+                    <span
+                      className="font-bold uppercase tracking-wider text-slate-400"
+                      data-testid={`referee-match-title-${match.id}`}
+                    >
+                      {formatMatchHeader(match)}
                     </span>
                     {live ? (
                       <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 font-black uppercase tracking-wide text-emerald-300">

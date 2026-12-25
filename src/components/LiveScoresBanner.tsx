@@ -8,9 +8,10 @@ import type { LiveSnapshot } from '../types/index.ts';
 interface LiveScoresBannerProps {
   clubId: number;
   clubSlug: string;
+  publicAccess?: boolean;
 }
 
-export const LiveScoresBanner: React.FC<LiveScoresBannerProps> = ({ clubId }) => {
+export const LiveScoresBanner: React.FC<LiveScoresBannerProps> = ({ clubId, publicAccess = false }) => {
   const { getAccessTokenForClub } = useAuth();
   const token = getAccessTokenForClub(clubId);
   const [liveMatches, setLiveMatches] = useState<Record<number, LiveSnapshot>>({});
@@ -18,7 +19,7 @@ export const LiveScoresBanner: React.FC<LiveScoresBannerProps> = ({ clubId }) =>
   const stream = useLiveStream({
     url: `/api/clubs/${clubId}/live/stream`,
     headers: getAuthHeaders(token),
-    enabled: Boolean(token && clubId),
+    enabled: Boolean(clubId && (token || publicAccess)),
     stopOnEvents: ['expired', 'access_revoked'],
     onEvent: (event, data) => {
       if (event === 'snapshot') {

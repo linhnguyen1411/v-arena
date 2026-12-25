@@ -177,7 +177,7 @@ export const TournamentRefereePanel: React.FC<TournamentRefereePanelProps> = ({
           <h3 className="text-base font-extrabold text-white">Link Mời Trọng Tài</h3>
           <p className="text-xs text-slate-400 mt-0.5">
             Chia sẻ một link chung cho cả giải. Trọng tài mở link, đăng ký hoặc đăng nhập bằng số điện
-            thoại hoặc Google để vào xem giải. Admin chọn trọng tài cho từng trận; chỉ trọng tài được
+            thoại và mật khẩu để vào xem giải. Admin chọn trọng tài cho từng trận; chỉ trọng tài được
             phân công mới bắt đầu và nhập điểm được trận đó.
           </p>
         </div>

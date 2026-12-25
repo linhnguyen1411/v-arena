@@ -4,9 +4,11 @@ import { useClub } from '../context/ClubContext.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
 import {
   Tournament,
+  TournamentCategory,
   TournamentGroup,
   TournamentTeam,
   TournamentMatch,
+  LiveRules,
   Member,
   PublicConfig,
   ImportPreview,
@@ -30,16 +32,19 @@ import { SearchableSelect } from './SearchableSelect.tsx';
 import {
   LiveRulesFormState,
   defaultLiveRulesForSport,
+  normalizeLiveRules,
+  periodWinner,
   rulesToForm,
   formToApiRules,
   validateRulesForm,
   formatStateScore,
+  scoreTextParts,
 } from '../utils/liveRules.ts';
 import { 
   Trophy, Medal, Plus, Calendar, Award, Sparkles, 
   Users, CheckCircle2, ChevronRight, Edit3, Flame, X, Eye, Loader2, AlertCircle,
   Upload, FileSpreadsheet, Play, Shuffle, Trash2, RotateCcw, Radio, ExternalLink, ShieldCheck,
-  MapPin, Clock, MonitorPlay,
+  MapPin, Clock, MonitorPlay, Download,
 } from 'lucide-react';
 
 type SavingAction =
@@ -120,6 +125,129 @@ function validateCourtRows(rows: Array<{ id?: number; name: string }>): string |
     seen.add(key);
   }
   return null;
+}
+
+interface ScheduleConflict {
+  kind: 'court' | 'team' | 'player' | 'referee';
+  message: string;
+}
+
+function computeMatchConflicts(
+  matches: TournamentMatch[],
+  teams: TournamentTeam[],
+  courts: TournamentCourt[],
+  categoryNameFor: (cid?: number | null) => string,
+  members: Member[]
+): ScheduleConflict[] {
+  const toMinutes = (value?: string | null): number | null => {
+    const time = toTimeInputValue(value);
+    if (!time) return null;
+    const [hours, minutes] = time.split(':').map(Number);
+    return hours * 60 + minutes;
+  };
+  const teamNameById = new Map(teams.map((t) => [t.id, t.name]));
+  const teamById = new Map(teams.map((t) => [t.id, t]));
+  const memberNameById = new Map(members.map((m) => [m.id, m.name]));
+  const courtNameById = new Map(courts.map((c) => [c.id, c.name]));
+  const participantsForTeams = (teamIds: number[]) => {
+    const memberIds = new Set<number>();
+    const guests = new Map<string, string>();
+    for (const teamId of teamIds) {
+      const team = teamById.get(teamId);
+      if (!team) continue;
+      if (team.player1Id != null) memberIds.add(team.player1Id);
+      if (team.player2Id != null) memberIds.add(team.player2Id);
+      for (const [memberId, rawName] of [
+        [team.player1Id, team.player1Name],
+        [team.player2Id, team.player2Name],
+      ] as Array<[number | null, string | null]>) {
+        if (memberId != null) continue;
+        const name = (rawName || '').trim();
+        if (name) guests.set(name.toLocaleLowerCase('vi'), name);
+      }
+    }
+    return { memberIds, guests };
+  };
+  const items: Array<{ match: TournamentMatch; start: number }> = [];
+  for (const match of matches) {
+    if (match.status === 'completed') continue;
+    const start = toMinutes(match.scheduledAt);
+    if (start === null) continue;
+    items.push({ match, start });
+  }
+  const conflicts: ScheduleConflict[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < items.length; i += 1) {
+    for (let j = i + 1; j < items.length; j += 1) {
+      const a = items[i];
+      const b = items[j];
+      if (Math.abs(a.start - b.start) >= 30) continue;
+      const aTeams = [a.match.team1Id, a.match.team2Id].filter((v): v is number => v != null);
+      const bTeams = [b.match.team1Id, b.match.team2Id].filter((v): v is number => v != null);
+      const shared = aTeams.find((id) => bTeams.includes(id));
+      if (shared != null) {
+        const key = `team:${a.match.id}:${b.match.id}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          conflicts.push({
+            kind: 'team',
+            message: `Trùng đội "${teamNameById.get(shared) || `#${shared}`}" giữa trận ${a.match.roundName} (${categoryNameFor(a.match.categoryId)}) lúc ${a.match.scheduledAt} và trận ${b.match.roundName} (${categoryNameFor(b.match.categoryId)}) lúc ${b.match.scheduledAt}.`,
+          });
+        }
+      } else {
+        const aParts = participantsForTeams(aTeams);
+        const bParts = participantsForTeams(bTeams);
+        for (const memberId of aParts.memberIds) {
+          if (!bParts.memberIds.has(memberId)) continue;
+          const key = `player:${memberId}:${a.match.id}:${b.match.id}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          const memberName = memberNameById.get(memberId) || `#${memberId}`;
+          conflicts.push({
+            kind: 'player',
+            message: `Trùng vận động viên "${memberName}" giữa trận ${a.match.roundName} (${categoryNameFor(a.match.categoryId)}) lúc ${a.match.scheduledAt} và trận ${b.match.roundName} (${categoryNameFor(b.match.categoryId)}) lúc ${b.match.scheduledAt}. Một vận động viên không thể thi đấu đồng thời 2 trận.`,
+          });
+        }
+        for (const [guestKey, guestName] of aParts.guests) {
+          if (!bParts.guests.has(guestKey)) continue;
+          const key = `guest:${guestKey}:${a.match.id}:${b.match.id}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          conflicts.push({
+            kind: 'player',
+            message: `Trùng vận động viên khách "${guestName}" giữa trận ${a.match.roundName} (${categoryNameFor(a.match.categoryId)}) lúc ${a.match.scheduledAt} và trận ${b.match.roundName} (${categoryNameFor(b.match.categoryId)}) lúc ${b.match.scheduledAt}. Một vận động viên không thể thi đấu đồng thời 2 trận.`,
+          });
+        }
+      }
+      if (a.match.courtId != null && a.match.courtId === b.match.courtId) {
+        const key = `court:${a.match.id}:${b.match.id}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          conflicts.push({
+            kind: 'court',
+            message: `Trùng sân "${courtNameById.get(a.match.courtId) || `#${a.match.courtId}`}" giữa trận ${a.match.roundName} (${categoryNameFor(a.match.categoryId)}) lúc ${a.match.scheduledAt} và trận ${b.match.roundName} (${categoryNameFor(b.match.categoryId)}) lúc ${b.match.scheduledAt}.`,
+          });
+        }
+      }
+      if (
+        a.match.assignedRefereeId != null &&
+        a.match.assignedRefereeId === b.match.assignedRefereeId
+      ) {
+        const refereeId = a.match.assignedRefereeId;
+        const key = `referee:${refereeId}:${a.match.id}:${b.match.id}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          const refereeName =
+            a.match.assignedRefereeName || b.match.assignedRefereeName || `#${refereeId}`;
+          conflicts.push({
+            kind: 'referee',
+            message: `Trùng trọng tài "${refereeName}" giữa trận ${a.match.roundName} (${categoryNameFor(a.match.categoryId)}) lúc ${a.match.scheduledAt} và trận ${b.match.roundName} (${categoryNameFor(b.match.categoryId)}) lúc ${b.match.scheduledAt}. Một trọng tài không thể điều hành đồng thời 2 trận.`,
+          });
+        }
+      }
+    }
+  }
+  return conflicts;
 }
 
 function getFocusStorageKey(clubId: number): string {
@@ -231,12 +359,216 @@ function getGenderLabel(gender: string): string {
     case 'female':
       return 'Nữ';
     case 'mixed':
-      return 'Hỗn hợp';
+      return 'Đôi nam nữ';
     case 'other':
       return 'Khác';
     default:
       return '';
   }
+}
+
+type CategoryDraft = {
+  key: string;
+  id?: number;
+  name: string;
+  format: 'group_stage_knockout' | 'round_robin' | 'knockout';
+  matchType: 'doubles' | 'singles';
+  pairGender: '' | 'male' | 'female' | 'mixed' | 'other';
+  level: string;
+  groupCount: number;
+  hasThirdPlaceMatch: boolean;
+};
+
+function categoryTypeOptions(matchType: 'doubles' | 'singles'): Array<{ value: CategoryDraft['pairGender']; label: string }> {
+  if (matchType === 'singles') {
+    return [
+      { value: '', label: 'Chưa xác định' },
+      { value: 'male', label: 'Đơn nam' },
+      { value: 'female', label: 'Đơn nữ' },
+      { value: 'other', label: 'Đơn khác' },
+    ];
+  }
+  return [
+    { value: '', label: 'Chưa xác định' },
+    { value: 'male', label: 'Đôi nam' },
+    { value: 'female', label: 'Đôi nữ' },
+    { value: 'mixed', label: 'Đôi nam nữ' },
+    { value: 'other', label: 'Đôi khác' },
+  ];
+}
+
+function normalizeLevelText(level: string): string {
+  return level.trim().replace(/^(?:hạng|hang)\s+/i, '').trim();
+}
+
+function defaultCategoryName(matchType: string, pairGender: string, level: string): string {
+  const base =
+    matchType === 'singles'
+      ? { male: 'Đơn nam', female: 'Đơn nữ' }[pairGender] || 'Đơn'
+      : { male: 'Đôi nam', female: 'Đôi nữ', mixed: 'Đôi nam nữ' }[pairGender] || 'Đôi';
+  const normalizedLevel = normalizeLevelText(level);
+  return normalizedLevel ? `${base} hạng ${normalizedLevel}` : base;
+}
+
+function categoryMetaLabel(category: Pick<TournamentCategory, 'format' | 'matchType' | 'pairGender' | 'level'>): string {
+  const typeLabel = pairGenderLabel(category.matchType, category.pairGender);
+  const normalizedLevel = normalizeLevelText(category.level || '');
+  const parts = [
+    category.matchType === 'singles' ? '1-1' : '2-2',
+    typeLabel,
+    normalizedLevel ? `Hạng ${normalizedLevel}` : '',
+    category.format === 'round_robin'
+      ? 'Vòng tròn'
+      : category.format === 'knockout'
+        ? 'Loại trực tiếp'
+        : 'Chia bảng + Knockout',
+  ];
+  return parts.filter(Boolean).join(' · ');
+}
+
+function pairGenderLabel(matchType: string, pairGender: string): string {
+  if (matchType === 'singles') {
+    return { male: 'Đơn nam', female: 'Đơn nữ', other: 'Đơn khác' }[pairGender] || 'Đơn';
+  }
+  return { male: 'Đôi nam', female: 'Đôi nữ', mixed: 'Đôi nam nữ', other: 'Đôi khác' }[pairGender] || 'Đôi';
+}
+
+type CategoryFormState = {
+  name: string;
+  format: 'group_stage_knockout' | 'round_robin' | 'knockout';
+  matchType: 'doubles' | 'singles';
+  pairGender: '' | 'male' | 'female' | 'mixed' | 'other';
+  level: string;
+  groupCount: number;
+  hasThirdPlaceMatch: boolean;
+};
+
+function manualScoreMaxSets(rules: LiveRules): number {
+  if (rules.scoringMode === 'goals') return 1;
+  return Math.max(1, Math.min(5, (rules.setsToWin || 1) * 2 - 1));
+}
+
+function manualScoreSetLabel(index: number, rules: LiveRules): string {
+  if (rules.scoringMode === 'goals') return 'Hiệp';
+  if (rules.scoringMode === 'games') return `Set ${index + 1}`;
+  return `Ván ${index + 1}`;
+}
+
+interface ManualScoreResult {
+  error?: string;
+  winnerTeamId?: number;
+  scoreText?: string;
+  pointsDiff?: number;
+}
+
+function validateManualScoreInput(
+  rows: Array<{ t1: string; t2: string }>,
+  rules: LiveRules,
+  team1Id: number,
+  team2Id: number,
+  explicitWinnerId: number | null
+): ManualScoreResult {
+  const sets: Array<[number, number]> = [];
+  let gapSeen = false;
+  for (let index = 0; index < rows.length; index += 1) {
+    const raw1 = (rows[index]?.t1 ?? '').trim();
+    const raw2 = (rows[index]?.t2 ?? '').trim();
+    const label = manualScoreSetLabel(index, rules);
+    if (raw1 === '' && raw2 === '') {
+      gapSeen = true;
+      continue;
+    }
+    if (raw1 === '' || raw2 === '') {
+      return { error: `${label}: vui lòng nhập điểm cho cả hai bên hoặc để trống cả ván.` };
+    }
+    if (gapSeen) {
+      return { error: `Vui lòng nhập ${label} theo thứ tự liên tục từ ${manualScoreSetLabel(0, rules)} (không bỏ trống ván ở giữa).` };
+    }
+    const a = Number(raw1);
+    const b = Number(raw2);
+    if (!Number.isInteger(a) || !Number.isInteger(b) || a < 0 || b < 0) {
+      return { error: `${label}: điểm phải là số nguyên không âm.` };
+    }
+    sets.push([a, b]);
+  }
+  if (sets.length === 0) {
+    return { error: `Vui lòng nhập tỉ số ít nhất ${manualScoreSetLabel(0, rules)}.` };
+  }
+  const scoreText = sets.map(([a, b]) => `${a}-${b}`).join(', ');
+  if (rules.scoringMode === 'goals') {
+    if (sets.some(([a, b]) => a === b)) {
+      return {
+        error: rules.allowDraw
+          ? `Tỉ số '${scoreText}' đang hòa. Luật giải cho phép hòa nhưng cần chọn đội thắng/thua rõ ràng để lưu kết quả.`
+          : `Tỉ số '${scoreText}' không hợp lệ: luật giải không cho phép hòa.`,
+      };
+    }
+    const derived = sets[0][0] > sets[0][1] ? team1Id : team2Id;
+    if (!explicitWinnerId) return { error: 'Vui lòng chọn đội thắng.' };
+    if (explicitWinnerId !== team1Id && explicitWinnerId !== team2Id) {
+      return { error: 'Đội thắng phải là một trong hai đội của trận.' };
+    }
+    if (explicitWinnerId !== derived) {
+      return { error: 'Đội thắng không khớp với tỉ số. Vui lòng chọn lại đội thắng hoặc sửa tỉ số.' };
+    }
+    return { winnerTeamId: derived, scoreText, pointsDiff: Math.abs(sets[0][0] - sets[0][1]) };
+  }
+  const target = rules.pointsToWin || 21;
+  const winBy = rules.winBy || 2;
+  const cap = rules.cap;
+  const setsToWin = rules.setsToWin || 1;
+  const unit = rules.scoreUnit || 'điểm';
+  const maxSets = manualScoreMaxSets(rules);
+  if (sets.length > maxSets) {
+    return {
+      error: `Tỉ số '${scoreText}' không hợp lệ: luật giải đấu này tối đa ${maxSets} ván (thắng ${setsToWin} ván).`,
+    };
+  }
+  const running: [number, number] = [0, 0];
+  let leaderResolved = false;
+  for (let index = 0; index < sets.length; index += 1) {
+    const [a, b] = sets[index];
+    const label = manualScoreSetLabel(index, rules);
+    const ruleReason =
+      `theo luật giải cần đạt ${target} ${unit} và cách biệt ${winBy}` +
+      (cap ? ` (hoặc chạm trần ${cap} ${unit} khi đang dẫn)` : '');
+    if (a === b) {
+      return {
+        error: `${label} (${a}-${b}) trong tỉ số '${scoreText}' không hợp lệ: ${ruleReason}.`,
+      };
+    }
+    const winner = periodWinner(a, b, rules);
+    if (winner === null) {
+      return {
+        error: `${label} (${a}-${b}) trong tỉ số '${scoreText}' không hợp lệ: ${ruleReason}.`,
+      };
+    }
+    running[winner - 1] += 1;
+    if (running[0] >= setsToWin || running[1] >= setsToWin) {
+      if (index !== sets.length - 1) {
+        return {
+          error: `Tỉ số '${scoreText}' không hợp lệ: trận đã kết thúc sau ${label} (tỉ số ván ${running[0]}-${running[1]}), không thể thi đấu thêm ván.`,
+        };
+      }
+      leaderResolved = true;
+      break;
+    }
+  }
+  if (!leaderResolved || Math.max(running[0], running[1]) !== setsToWin) {
+    return {
+      error: `Tỉ số '${scoreText}' chưa hợp lệ để kết thúc trận: cần thắng ${setsToWin} ván (hiện ${running[0]}-${running[1]}).`,
+    };
+  }
+  const derived = running[0] > running[1] ? team1Id : team2Id;
+  if (!explicitWinnerId) return { error: 'Vui lòng chọn đội thắng.' };
+  if (explicitWinnerId !== team1Id && explicitWinnerId !== team2Id) {
+    return { error: 'Đội thắng phải là một trong hai đội của trận.' };
+  }
+  if (explicitWinnerId !== derived) {
+    return { error: 'Đội thắng không khớp với tỉ số. Vui lòng chọn lại đội thắng hoặc sửa tỉ số.' };
+  }
+  const pointsDiff = sets.reduce((sum, [a, b]) => sum + Math.abs(a - b), 0);
+  return { winnerTeamId: derived, scoreText, pointsDiff };
 }
 
 function teamMetaLabel(team: { level?: string; gender?: string }): string {
@@ -253,6 +585,7 @@ export const TournamentsView: React.FC = () => {
   const { isAdminOfClub, getAuthTokenForClub, getAccessTokenForClub, handleClubAccessError } = useAuth();
   const isClubAdmin = activeClub ? isAdminOfClub(activeClub.id) : false;
   const accessToken = activeClub ? getAccessTokenForClub(activeClub.id) : undefined;
+  const canReadLive = Boolean(activeClub?.isPublic || accessToken);
 
   const [tournaments, setTournaments] = useState<Tournament[]>([]);
   const [selectedTourneyId, setSelectedTourneyId] = useState<number | null>(null);
@@ -295,10 +628,12 @@ export const TournamentsView: React.FC = () => {
   const [importFileName, setImportFileName] = useState('');
   const [importBase64, setImportBase64] = useState<string | null>(null);
   const [importGroupCount, setImportGroupCount] = useState<number>(2);
+  const [importMode, setImportMode] = useState<'auto' | 'existing'>('auto');
   const [importPreview, setImportPreview] = useState<ImportPreview | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
   const [previewingImport, setPreviewingImport] = useState(false);
   const [savingImport, setSavingImport] = useState(false);
+  const [downloadingTemplate, setDownloadingTemplate] = useState(false);
 
   const toastTimerRef = useRef<number | null>(null);
   const showToast = (type: ToastState['type'], text: string) => {
@@ -344,6 +679,11 @@ export const TournamentsView: React.FC = () => {
   const [newTourneyPrize, setNewTourneyPrize] = useState('');
   const [newTourneyRules, setNewTourneyRules] = useState('');
   const [newTourneyAutoAdvance, setNewTourneyAutoAdvance] = useState(true);
+  const [newTourneyThirdPlace, setNewTourneyThirdPlace] = useState(false);
+  const [newCategoryName, setNewCategoryName] = useState('');
+  const [newCategoryGender, setNewCategoryGender] = useState<'' | 'male' | 'female' | 'mixed' | 'other'>('');
+  const [newCategoryLevel, setNewCategoryLevel] = useState('');
+  const [extraCategories, setExtraCategories] = useState<CategoryDraft[]>([]);
   const [newTourneyLiveRules, setNewTourneyLiveRules] = useState<LiveRulesFormState>(() =>
     rulesToForm(defaultLiveRulesForSport('Cầu lông'))
   );
@@ -358,6 +698,7 @@ export const TournamentsView: React.FC = () => {
   ]);
 
   // New Team Form State
+  const [teamCategoryId, setTeamCategoryId] = useState<string>('');
   const [teamName, setTeamName] = useState('');
   const [teamGroupId, setTeamGroupId] = useState<string>('');
   const [player1Id, setPlayer1Id] = useState<string>('');
@@ -368,11 +709,46 @@ export const TournamentsView: React.FC = () => {
   const [teamGender, setTeamGender] = useState('');
   const [teamPending, setTeamPending] = useState(false);
 
-  // Match score recording modal (single game, 2 numbers)
+  // Category filter & management
+  const [categoryFilter, setCategoryFilter] = useState<number | 'all' | null>(null);
+  const [categoryFormOpen, setCategoryFormOpen] = useState(false);
+  const [editingCategory, setEditingCategory] = useState<TournamentCategory | null>(null);
+  const [categoryForm, setCategoryForm] = useState<CategoryFormState>({
+    name: '',
+    format: 'group_stage_knockout',
+    matchType: 'doubles',
+    pairGender: '',
+    level: '',
+    groupCount: 2,
+    hasThirdPlaceMatch: false,
+  });
+  const [categoryFormError, setCategoryFormError] = useState<string | null>(null);
+  const [categorySaving, setCategorySaving] = useState(false);
+  const [categoryDeleteConfirm, setCategoryDeleteConfirm] = useState<TournamentCategory | null>(null);
+  const [categoryDeleteError, setCategoryDeleteError] = useState<string | null>(null);
+
+  // Team edit / delete
+  const [editingTeam, setEditingTeam] = useState<TournamentTeam | null>(null);
+  const [editTeamName, setEditTeamName] = useState('');
+  const [editTeamCategoryId, setEditTeamCategoryId] = useState<string>('');
+  const [editTeamGroupId, setEditTeamGroupId] = useState<string>('');
+  const [editTeamPlayer1Id, setEditTeamPlayer1Id] = useState<string>('');
+  const [editTeamPlayer2Id, setEditTeamPlayer2Id] = useState<string>('');
+  const [editTeamPlayer1GuestName, setEditTeamPlayer1GuestName] = useState('');
+  const [editTeamPlayer2GuestName, setEditTeamPlayer2GuestName] = useState('');
+  const [editTeamLevel, setEditTeamLevel] = useState('');
+  const [editTeamGender, setEditTeamGender] = useState('');
+  const [editTeamPending, setEditTeamPending] = useState(false);
+  const [editTeamError, setEditTeamError] = useState<string | null>(null);
+  const [teamDeleteConfirm, setTeamDeleteConfirm] = useState<{ team: TournamentTeam; message: string } | null>(null);
+  const [teamDeleteError, setTeamDeleteError] = useState<string | null>(null);
+
+  // Match score recording modal (multi-set editor)
   const [recordingMatch, setRecordingMatch] = useState<TournamentMatch | null>(null);
-  const [scoreTeam1, setScoreTeam1] = useState<number | ''>('');
-  const [scoreTeam2, setScoreTeam2] = useState<number | ''>('');
+  const [scoreSets, setScoreSets] = useState<Array<{ t1: string; t2: string }>>([]);
   const [matchWinnerTeamId, setMatchWinnerTeamId] = useState<number | null>(null);
+  const [newMatchCategoryId, setNewMatchCategoryId] = useState<string>('');
+  const [editMatchCategoryId, setEditMatchCategoryId] = useState<string>('');
 
   // Podium Form
   const [champName, setChampName] = useState('');
@@ -679,6 +1055,86 @@ export const TournamentsView: React.FC = () => {
   const tourneyStartIso =
     /^(\d{4}-\d{2}-\d{2})/.exec((activeTourneyDetail?.tournament.startDate || '').trim())?.[1] || '';
   const isTourneyStartInFuture = Boolean(tourneyStartIso && tourneyStartIso > todayVn);
+  const tournamentCategories: TournamentCategory[] = activeTourneyDetail?.tournament.categories || [];
+  const categoriesKey = tournamentCategories.map((c) => c.id).join(',');
+  const firstCategoryId = tournamentCategories[0]?.id ?? null;
+  const activeCategory =
+    typeof categoryFilter === 'number'
+      ? tournamentCategories.find((c) => c.id === categoryFilter) || null
+      : null;
+  const categoryFilterAll = categoryFilter === 'all' || tournamentCategories.length <= 1;
+  const matchesCategory = (cid: number | null | undefined) => {
+    if (categoryFilterAll || !activeCategory) return true;
+    if (cid == null) return activeCategory.id === firstCategoryId;
+    return cid === activeCategory.id;
+  };
+  const categoryNameById = new Map<number, string>(
+    tournamentCategories.map((c) => [c.id, c.name])
+  );
+  const categoryNameFor = (cid?: number | null) =>
+    categoryNameById.get(cid ?? firstCategoryId ?? -1) || tournamentCategories[0]?.name || '';
+  const scopedGroups = activeTourneyDetail
+    ? activeTourneyDetail.groups.filter((g) => matchesCategory(g.categoryId))
+    : [];
+  const scopedTeams = activeTourneyDetail
+    ? activeTourneyDetail.teams.filter((t) => matchesCategory(t.categoryId))
+    : [];
+  const scopedMatches = activeTourneyDetail
+    ? activeTourneyDetail.matches.filter((m) => matchesCategory(m.categoryId))
+    : [];
+  const teamFormCategory =
+    tournamentCategories.find((c) => String(c.id) === teamCategoryId) || activeCategory || tournamentCategories[0] || null;
+  const teamFormMatchesDoubles = (teamFormCategory?.matchType || 'doubles') === 'doubles';
+  const teamFormGroups = activeTourneyDetail
+    ? activeTourneyDetail.groups.filter(
+        (g) => !teamFormCategory || g.categoryId === teamFormCategory.id || (g.categoryId == null && tournamentCategories.length <= 1)
+      )
+    : [];
+  const recordingCategory =
+    recordingMatch != null
+      ? tournamentCategories.find((c) => c.id === recordingMatch.categoryId) ||
+        (recordingMatch.categoryId == null ? tournamentCategories[0] || null : null)
+      : null;
+  const rulesForMatch = (match: TournamentMatch | null): LiveRules => {
+    const cat = match
+      ? tournamentCategories.find((c) => c.id === match.categoryId) ||
+        (match.categoryId == null ? tournamentCategories[0] || null : null)
+      : null;
+    return normalizeLiveRules(
+      (cat?.liveRules as Record<string, unknown> | null | undefined) ||
+        (activeTourneyDetail?.tournament.liveRules as Record<string, unknown> | null | undefined) ||
+        null,
+      activeTourneyDetail?.tournament.sport
+    );
+  };
+  const recordingRules = rulesForMatch(recordingMatch);
+  const recordingMaxSets = manualScoreMaxSets(recordingRules);
+
+  useEffect(() => {
+    setCategoryFilter((prev) => {
+      if (tournamentCategories.length === 0) return 'all';
+      if (prev === 'all') return prev;
+      if (typeof prev === 'number' && tournamentCategories.some((c) => c.id === prev)) return prev;
+      return tournamentCategories[0].id;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTourneyDetail?.tournament.id, categoriesKey]);
+
+  useEffect(() => {
+    if (tournamentCategories.length === 0) {
+      setTeamCategoryId('');
+      return;
+    }
+    setTeamCategoryId((prev) => {
+      if (typeof categoryFilter === 'number' && tournamentCategories.some((c) => c.id === categoryFilter)) {
+        return String(categoryFilter);
+      }
+      if (prev && tournamentCategories.some((c) => String(c.id) === prev)) return prev;
+      return String(tournamentCategories[0].id);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTourneyDetail?.tournament.id, categoriesKey, categoryFilter]);
+
   const startTournamentBlockedReason = isTourneyStartInFuture
     ? `Giải đấu chưa đến ngày bắt đầu (${formatDateVn(tourneyStartIso)}). Bạn vẫn có thể xếp trận vào sân, phân công trọng tài và đặt giờ dự kiến.`
     : null;
@@ -700,6 +1156,10 @@ export const TournamentsView: React.FC = () => {
     if (!activeClub) return;
     loadTournaments(activeClub.id);
     setLoadError(null);
+    if (!accessToken) {
+      setMembers([]);
+      return;
+    }
     api
       .getMembers(activeClub.id, accessToken)
       .then(setMembers)
@@ -729,7 +1189,7 @@ export const TournamentsView: React.FC = () => {
     setLiveActionError(null);
     liveMapRef.current = {};
     setLiveByMatchId({});
-    if (!activeClub || !selectedTourneyId || !accessToken) return;
+    if (!activeClub || !selectedTourneyId || !canReadLive) return;
     let cancelled = false;
     api
       .getTournamentLive(selectedTourneyId, accessToken)
@@ -739,17 +1199,17 @@ export const TournamentsView: React.FC = () => {
       })
       .catch((err: any) => {
         if (cancelled) return;
-        if (err?.status === 401 || err?.status === 403) {
+        if ((err?.status === 401 || err?.status === 403) && accessToken) {
           handleClubAccessError(activeClub.id, err);
         }
       });
     return () => {
       cancelled = true;
     };
-  }, [activeClub?.id, selectedTourneyId, accessToken]);
+  }, [activeClub?.id, activeClub?.isPublic, selectedTourneyId, accessToken]);
 
   useEffect(() => {
-    if (!activeClub || !selectedTourneyId || !accessToken) return;
+    if (!activeClub || !selectedTourneyId || !canReadLive) return;
     const tourneyId = selectedTourneyId;
     const clubId = activeClub.id;
     const syncLiveList = () => {
@@ -761,7 +1221,7 @@ export const TournamentsView: React.FC = () => {
           applyTournamentLiveList(res?.liveMatches || []);
         })
         .catch((err: any) => {
-          if (err?.status === 401 || err?.status === 403) {
+          if ((err?.status === 401 || err?.status === 403) && accessToken) {
             handleClubAccessError(clubId, err);
           }
         });
@@ -775,12 +1235,12 @@ export const TournamentsView: React.FC = () => {
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [activeClub?.id, selectedTourneyId, accessToken]);
+  }, [activeClub?.id, activeClub?.isPublic, selectedTourneyId, accessToken]);
 
   const liveStream = useLiveStream({
     url: activeClub ? `/api/clubs/${activeClub.id}/live/stream` : null,
     headers: getAuthHeaders(accessToken),
-    enabled: Boolean(activeClub && selectedTourneyId && accessToken),
+    enabled: Boolean(activeClub && selectedTourneyId && canReadLive),
     stopOnEvents: ['expired', 'access_revoked'],
     onEvent: (event, data) => {
       if (event === 'snapshot') {
@@ -820,9 +1280,9 @@ export const TournamentsView: React.FC = () => {
   useEffect(() => {
     if (!liveStream.fatal || !activeClub) return;
     if (liveStream.fatal.status === 401 || liveStream.fatal.status === 403) {
-      handleClubAccessError(activeClub.id, liveStream.fatal);
+      if (accessToken) handleClubAccessError(activeClub.id, liveStream.fatal);
     }
-  }, [liveStream.fatal, activeClub?.id]);
+  }, [liveStream.fatal, activeClub?.id, activeClub?.isPublic, accessToken]);
 
   useEffect(() => () => {
     if (liveRefreshTimerRef.current !== null) {
@@ -937,6 +1397,14 @@ export const TournamentsView: React.FC = () => {
       setCreateFormError(`Số bảng tối đa hiện tại là ${publicConfig.maxTournamentGroups} bảng.`);
       return;
     }
+    for (const extra of extraCategories) {
+      if (extra.format !== 'knockout' && extra.groupCount > publicConfig.maxTournamentGroups) {
+        setCreateFormError(
+          `Hạng mục "${extra.name.trim() || 'chưa đặt tên'}" có số bảng vượt quá tối đa ${publicConfig.maxTournamentGroups} bảng.`
+        );
+        return;
+      }
+    }
     const liveRulesError = validateRulesForm(newTourneyLiveRules);
     if (liveRulesError) {
       setCreateFormError(`Luật tính điểm trực tiếp: ${liveRulesError}`);
@@ -963,8 +1431,31 @@ export const TournamentsView: React.FC = () => {
         endDate: newTourneyEndDate,
         groupCount,
         autoAdvanceKnockout: newTourneyAutoAdvance,
+        hasThirdPlaceMatch: newTourneyThirdPlace,
         liveRules: formToApiRules(newTourneyLiveRules, newTourneySport),
         courts: newTourneyCourts.map((court) => ({ name: court.name.trim() })),
+        categories: [
+          {
+            ...(newCategoryName.trim() ? { name: newCategoryName.trim() } : {}),
+            format: newTourneyFormat,
+            matchType: newTourneyMatchType,
+            pairGender: newCategoryGender,
+            level: newCategoryLevel,
+            groupCount: newTourneyFormat === 'knockout' ? 1 : groupCount,
+            hasThirdPlaceMatch: newTourneyThirdPlace,
+            autoAdvanceKnockout: newTourneyAutoAdvance,
+          },
+          ...extraCategories.map((extra) => ({
+            ...(extra.name.trim() ? { name: extra.name.trim() } : {}),
+            format: extra.format,
+            matchType: extra.matchType,
+            pairGender: extra.pairGender,
+            level: extra.level,
+            groupCount: extra.format === 'knockout' ? 1 : extra.groupCount,
+            hasThirdPlaceMatch: extra.hasThirdPlaceMatch,
+            autoAdvanceKnockout: newTourneyAutoAdvance,
+          })),
+        ],
       }, getAuthTokenForClub(activeClub.id));
 
       setShowCreateModal(false);
@@ -974,6 +1465,11 @@ export const TournamentsView: React.FC = () => {
       setNewTourneyPrize('');
       setNewTourneyRules('');
       setNewTourneyAutoAdvance(true);
+      setNewTourneyThirdPlace(false);
+      setNewCategoryName('');
+      setNewCategoryGender('');
+      setNewCategoryLevel('');
+      setExtraCategories([]);
       setNewTourneyLiveRules(rulesToForm(defaultLiveRulesForSport('Cầu lông')));
       setNewTourneyCourts([{ name: 'Sân 1' }, { name: 'Sân 2' }]);
       setScheduleMessage(null);
@@ -998,6 +1494,11 @@ export const TournamentsView: React.FC = () => {
     setNewTourneyPrize('');
     setNewTourneyRules('');
     setNewTourneyAutoAdvance(true);
+    setNewTourneyThirdPlace(false);
+    setNewCategoryName('');
+    setNewCategoryGender('');
+    setNewCategoryLevel('');
+    setExtraCategories([]);
     setNewTourneyLiveRules(rulesToForm(defaultLiveRulesForSport('Cầu lông')));
     setNewTourneyStartDate(
       new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date())
@@ -1015,20 +1516,43 @@ export const TournamentsView: React.FC = () => {
   const openEditTournament = () => {
     const t = activeTourneyDetail?.tournament;
     if (!t) return;
+    const categories = t.categories || [];
+    const primary = categories[0] || null;
+    const groups = activeTourneyDetail?.groups || [];
+    const primaryGroupCount = primary
+      ? groups.filter((g) => g.categoryId === primary.id || (g.categoryId == null && categories.length <= 1)).length
+      : groups.length;
     setNewTourneyName(t.name || '');
     setNewTourneyDesc(t.description || '');
     setNewTourneySport(t.sport || 'Cầu lông');
-    setNewTourneyFormat(t.format || 'group_stage_knockout');
-    setNewTourneyMatchType(t.matchType || 'doubles');
+    setNewTourneyFormat(primary?.format || t.format || 'group_stage_knockout');
+    setNewTourneyMatchType(primary?.matchType || t.matchType || 'doubles');
     setNewTourneyPrize(t.prizePool || '');
     setNewTourneyRules(t.rulesNote || '');
-    setNewTourneyAutoAdvance(t.autoAdvanceKnockout ?? true);
+    setNewTourneyAutoAdvance(primary?.autoAdvanceKnockout ?? t.autoAdvanceKnockout ?? true);
+    setNewTourneyThirdPlace(primary?.hasThirdPlaceMatch ?? t.hasThirdPlaceMatch ?? false);
+    setNewCategoryName(categories.length > 1 && primary ? primary.name || '' : '');
+    setNewCategoryGender((primary?.pairGender || '') as '' | 'male' | 'female' | 'mixed' | 'other');
+    setNewCategoryLevel(primary?.level || '');
+    setExtraCategories(
+      categories.slice(1).map((cat) => ({
+        key: `cat-${cat.id}`,
+        id: cat.id,
+        name: cat.name || '',
+        format: cat.format || 'group_stage_knockout',
+        matchType: cat.matchType || 'doubles',
+        pairGender: (cat.pairGender || '') as CategoryDraft['pairGender'],
+        level: cat.level || '',
+        groupCount: Math.max(1, groups.filter((g) => g.categoryId === cat.id).length || 1),
+        hasThirdPlaceMatch: Boolean(cat.hasThirdPlaceMatch),
+      }))
+    );
     setNewTourneyLiveRules(
-      rulesToForm(t.liveRules || defaultLiveRulesForSport(t.sport || 'Cầu lông'))
+      rulesToForm(primary?.liveRules || t.liveRules || defaultLiveRulesForSport(t.sport || 'Cầu lông'))
     );
     setNewTourneyStartDate(t.startDate || '');
     setNewTourneyEndDate(t.endDate || '');
-    setGroupCount(Math.max(1, activeTourneyDetail?.groups.length || 2));
+    setGroupCount(Math.max(1, primaryGroupCount || 2));
     setNewTourneyCourts((t.courts || []).map((court) => ({ id: court.id, name: court.name })));
     setCreateFormError(null);
     setShowCreateModal(false);
@@ -1049,8 +1573,42 @@ export const TournamentsView: React.FC = () => {
       setCreateFormError('Vui lòng nhập tên giải đấu.');
       return;
     }
+    const token = getAuthTokenForClub(activeClub.id);
+    if (isTournamentCompleted) {
+      setSavingAction('edit');
+      setCreateFormError(null);
+      try {
+        await api.updateTournament(selectedTourneyId, {
+          name: newTourneyName.trim(),
+          description: newTourneyDesc,
+          rulesNote: newTourneyRules,
+          prizePool: newTourneyPrize,
+        }, token);
+        setIsEditingTournament(false);
+        await refreshTournamentState(selectedTourneyId, activeClub.id);
+        showToast('success', 'Đã cập nhật thông tin giải đấu.');
+      } catch (err: any) {
+        console.error('Failed to update completed tournament info:', err);
+        setCreateFormError(err.message || 'Không thể cập nhật thông tin giải đấu.');
+      } finally {
+        setSavingAction(null);
+      }
+      return;
+    }
     if (newTourneyFormat !== 'knockout' && groupCount > publicConfig.maxTournamentGroups) {
       setCreateFormError(`Số bảng tối đa hiện tại là ${publicConfig.maxTournamentGroups} bảng.`);
+      return;
+    }
+    for (const extra of extraCategories) {
+      if (extra.format !== 'knockout' && extra.groupCount > publicConfig.maxTournamentGroups) {
+        setCreateFormError(
+          `Hạng mục "${extra.name || 'chưa đặt tên'}": số bảng tối đa hiện tại là ${publicConfig.maxTournamentGroups} bảng.`
+        );
+        return;
+      }
+    }
+    if (newCategoryGender === 'mixed' && newTourneyMatchType === 'singles') {
+      setCreateFormError('Thể thức 1-1 không thể là Đôi nam nữ. Vui lòng chọn 2-2 cho hạng mục Đôi nam nữ.');
       return;
     }
     const liveRulesError = validateRulesForm(newTourneyLiveRules);
@@ -1067,6 +1625,26 @@ export const TournamentsView: React.FC = () => {
     setSavingAction('edit');
     setCreateFormError(null);
     try {
+      const defaultCategory = (activeTourneyDetail?.tournament.categories || [])[0] || null;
+      if (defaultCategory) {
+        const defaultGroups = (activeTourneyDetail?.groups || []).filter(
+          (g) => g.categoryId === defaultCategory.id || (g.categoryId == null && (activeTourneyDetail?.tournament.categories || []).length <= 1)
+        );
+        await api.updateTournamentCategory(selectedTourneyId, defaultCategory.id, {
+          ...(newCategoryName.trim() ? { name: newCategoryName.trim() } : {}),
+          format: newTourneyFormat,
+          matchType: newTourneyMatchType,
+          pairGender: newCategoryGender,
+          level: newCategoryLevel.trim(),
+          groupCount:
+            newTourneyFormat === 'knockout'
+              ? Math.max(1, defaultGroups.length || 1)
+              : groupCount,
+          autoAdvanceKnockout: newTourneyAutoAdvance,
+          hasThirdPlaceMatch: newTourneyThirdPlace,
+          liveRules: formToApiRules(newTourneyLiveRules, newTourneySport),
+        }, token);
+      }
       await api.updateTournament(selectedTourneyId, {
         name: newTourneyName.trim(),
         description: newTourneyDesc,
@@ -1077,16 +1655,32 @@ export const TournamentsView: React.FC = () => {
         rulesNote: newTourneyRules,
         startDate: newTourneyStartDate,
         endDate: newTourneyEndDate,
-        groupCount: newTourneyFormat === 'knockout'
-          ? (activeTourneyDetail?.groups.length ?? groupCount)
-          : groupCount,
         autoAdvanceKnockout: newTourneyAutoAdvance,
+        hasThirdPlaceMatch: newTourneyThirdPlace,
         liveRules: formToApiRules(newTourneyLiveRules, newTourneySport),
         courts: newTourneyCourts.map((court) => ({
           ...(court.id ? { id: court.id } : {}),
           name: court.name.trim(),
         })),
-      }, getAuthTokenForClub(activeClub.id));
+      }, token);
+      for (const extra of extraCategories) {
+        const extraPayload = {
+          ...(extra.name.trim() ? { name: extra.name.trim() } : {}),
+          format: extra.format,
+          matchType: extra.matchType,
+          pairGender: extra.pairGender,
+          level: extra.level.trim(),
+          groupCount: extra.format === 'knockout' ? 1 : extra.groupCount,
+          autoAdvanceKnockout: newTourneyAutoAdvance,
+          hasThirdPlaceMatch: extra.hasThirdPlaceMatch,
+          liveRules: formToApiRules(newTourneyLiveRules, newTourneySport),
+        };
+        if (extra.id) {
+          await api.updateTournamentCategory(selectedTourneyId, extra.id, extraPayload, token);
+        } else {
+          await api.createTournamentCategory(selectedTourneyId, extraPayload, token);
+        }
+      }
 
       setIsEditingTournament(false);
       await refreshTournamentState(selectedTourneyId, activeClub.id);
@@ -1182,7 +1776,11 @@ export const TournamentsView: React.FC = () => {
       return;
     }
 
-    const isDoubles = activeTourneyDetail?.tournament.matchType === 'doubles';
+    if (!teamFormCategory) {
+      setTeamFormError('Giải đấu chưa có hạng mục thi đấu. Vui lòng tạo hạng mục ở tab Thông Tin.');
+      return;
+    }
+    const isDoubles = (teamFormCategory.matchType || 'doubles') === 'doubles';
     const player1IsGuest = player1Id === GUEST_PLAYER;
     const player2IsGuest = isDoubles && player2Id === GUEST_PLAYER;
     if (player1IsGuest && !player1GuestName.trim()) {
@@ -1222,6 +1820,7 @@ export const TournamentsView: React.FC = () => {
     try {
       await api.addTournamentTeam(selectedTourneyId, {
         name: teamName.trim(),
+        categoryId: teamFormCategory.id,
         groupId: teamGroupId ? Number(teamGroupId) : null,
         player1Id: player1,
         player2Id: player2,
@@ -1249,6 +1848,289 @@ export const TournamentsView: React.FC = () => {
       setTeamFormError(err.message || 'Không thể thêm đội thi đấu.');
     } finally {
       setSavingAction(null);
+    }
+  };
+
+  const openEditTeamModal = (team: TournamentTeam) => {
+    if (isTournamentCompleted) {
+      showToast('error', 'Giải đấu đã kết thúc, không thể sửa đội/cặp đấu.');
+      return;
+    }
+    setEditingTeam(team);
+    setEditTeamError(null);
+    setEditTeamName(team.name || '');
+    setEditTeamCategoryId(
+      team.categoryId != null ? String(team.categoryId) : firstCategoryId != null ? String(firstCategoryId) : ''
+    );
+    setEditTeamGroupId(team.groupId ? String(team.groupId) : '');
+    setEditTeamPlayer1Id(team.player1Id ? String(team.player1Id) : team.player1Name ? GUEST_PLAYER : '');
+    setEditTeamPlayer2Id(team.player2Id ? String(team.player2Id) : team.player2Name ? GUEST_PLAYER : '');
+    setEditTeamPlayer1GuestName(team.player1Id ? '' : team.player1Name || '');
+    setEditTeamPlayer2GuestName(team.player2Id ? '' : team.player2Name || '');
+    setEditTeamLevel(team.level || '');
+    setEditTeamGender(team.gender || '');
+    setEditTeamPending(Boolean(team.isPending));
+  };
+
+  const handleUpdateTeam = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedTourneyId || !editingTeam || !activeClub || savingAction) return;
+    if (!isClubAdmin) {
+      setEditTeamError('Chỉ Admin CLB mới có quyền chỉnh sửa đội/cặp đấu. Vui lòng đăng nhập Admin.');
+      return;
+    }
+    if (isTournamentCompleted) {
+      setEditTeamError('Giải đấu đã kết thúc, không thể sửa đội/cặp đấu.');
+      return;
+    }
+    if (!editTeamName.trim()) {
+      setEditTeamError('Vui lòng nhập tên đội hoặc cặp đấu.');
+      return;
+    }
+    const editCategory =
+      tournamentCategories.find((c) => String(c.id) === editTeamCategoryId) || tournamentCategories[0] || null;
+    const isDoubles = (editCategory?.matchType || 'doubles') === 'doubles';
+    const p1Guest = editTeamPlayer1Id === GUEST_PLAYER;
+    const p2Guest = isDoubles && editTeamPlayer2Id === GUEST_PLAYER;
+    if (p1Guest && !editTeamPlayer1GuestName.trim()) {
+      setEditTeamError('Vui lòng nhập tên VĐV khách hoặc bỏ chọn "Khách ngoài CLB".');
+      return;
+    }
+    if (p2Guest && !editTeamPlayer2GuestName.trim()) {
+      setEditTeamError('Vui lòng nhập tên VĐV khách hoặc bỏ chọn "Khách ngoài CLB".');
+      return;
+    }
+    const p1 = editTeamPlayer1Id && !p1Guest ? Number(editTeamPlayer1Id) : null;
+    const p2 = isDoubles && editTeamPlayer2Id && !p2Guest ? Number(editTeamPlayer2Id) : null;
+    if (p1 !== null && p1 === p2) {
+      setEditTeamError('Một VĐV không thể thi đấu ở cả hai vị trí.');
+      return;
+    }
+    const hasP1 = p1 !== null || p1Guest;
+    const hasP2 = isDoubles && (p2 !== null || p2Guest);
+    if (!editTeamPending) {
+      if (!hasP1 && !hasP2) {
+        setEditTeamError(
+          'Không thể tạo đội chỉ có tên mà chưa có VĐV. Hãy thêm VĐV hoặc đánh dấu đội "Chờ bổ sung".'
+        );
+        return;
+      }
+      if (isDoubles && !(hasP1 && hasP2)) {
+        setEditTeamError(
+          'Cặp đôi cần đủ 2 VĐV để xếp lịch. Nếu chưa đủ người, hãy đánh dấu đội "Chờ bổ sung".'
+        );
+        return;
+      }
+    }
+
+    setSavingAction('team');
+    setEditTeamError(null);
+    try {
+      await api.updateTournamentTeam(selectedTourneyId, editingTeam.id, {
+        name: editTeamName.trim(),
+        categoryId: editCategory?.id ?? null,
+        groupId: editTeamGroupId ? Number(editTeamGroupId) : null,
+        player1Id: p1,
+        player2Id: p2,
+        player1Name: p1Guest ? editTeamPlayer1GuestName.trim() : null,
+        player2Name: p2Guest ? editTeamPlayer2GuestName.trim() : null,
+        level: editTeamLevel,
+        gender: editTeamGender,
+        isPending: editTeamPending,
+      }, getAuthTokenForClub(activeClub.id));
+      setEditingTeam(null);
+      await loadDetail(selectedTourneyId);
+      showToast('success', 'Đã cập nhật đội/cặp đấu.');
+    } catch (err: any) {
+      console.error('Failed to update team:', err);
+      setEditTeamError(getApiErrorMessage(err, 'Không thể cập nhật đội/cặp đấu.'));
+    } finally {
+      setSavingAction(null);
+    }
+  };
+
+  const openDeleteTeamConfirm = (team: TournamentTeam) => {
+    if (isTournamentCompleted) {
+      showToast('error', 'Giải đấu đã kết thúc, không thể xóa đội/cặp đấu.');
+      return;
+    }
+    const related = (activeTourneyDetail?.matches || []).filter(
+      (m) => m.team1Id === team.id || m.team2Id === team.id
+    );
+    const completedRelated = related.filter((m) => m.status === 'completed');
+    let message = `Xóa đội "${team.name}" khỏi giải? `;
+    if (completedRelated.length > 0) {
+      message +=
+        `Đội đã có ${completedRelated.length} trận có kết quả thi đấu nên hệ thống sẽ chặn xóa để giữ nguyên BXH và lịch sử. ` +
+        'Nếu cần thay đổi, hãy sửa tên/VĐV của đội hoặc xóa kết quả trận liên quan trước.';
+    } else if (related.length > 0) {
+      message +=
+        `Có ${related.length} trận chưa đấu liên quan đội này; các trận đó cũng sẽ bị xóa và BXH/thống kê được tính lại. ` +
+        'Không thể hoàn tác.';
+    } else {
+      message += 'Bảng xếp hạng và thống kê sẽ được tính lại. Không thể hoàn tác.';
+    }
+    setTeamDeleteError(null);
+    setTeamDeleteConfirm({ team, message });
+  };
+
+  const confirmDeleteTeam = async () => {
+    if (!teamDeleteConfirm || !selectedTourneyId || !activeClub || savingAction) return;
+    if (!isClubAdmin) {
+      setTeamDeleteError('Chỉ Admin CLB mới có quyền xóa đội/cặp đấu. Vui lòng đăng nhập Admin.');
+      return;
+    }
+    setSavingAction('team');
+    setTeamDeleteError(null);
+    try {
+      await api.deleteTournamentTeam(
+        selectedTourneyId,
+        teamDeleteConfirm.team.id,
+        getAuthTokenForClub(activeClub.id)
+      );
+      const name = teamDeleteConfirm.team.name;
+      setTeamDeleteConfirm(null);
+      if (editingTeam?.id === teamDeleteConfirm.team.id) setEditingTeam(null);
+      await loadDetail(selectedTourneyId);
+      showToast('success', `Đã xóa đội "${name}" và tính lại bảng xếp hạng.`);
+    } catch (err: any) {
+      console.error('Failed to delete team:', err);
+      if (err?.status === 401 || err?.status === 403) {
+        handleClubAccessError(activeClub.id, err);
+      }
+      setTeamDeleteError(getApiErrorMessage(err, 'Không thể xóa đội/cặp đấu.'));
+    } finally {
+      setSavingAction(null);
+    }
+  };
+
+  const openCreateCategoryForm = () => {
+    setEditingCategory(null);
+    setCategoryFormError(null);
+    setCategoryForm({
+      name: '',
+      format: activeTourneyDetail?.tournament.format || 'group_stage_knockout',
+      matchType: 'doubles',
+      pairGender: '',
+      level: '',
+      groupCount: 2,
+      hasThirdPlaceMatch: Boolean(activeTourneyDetail?.tournament.hasThirdPlaceMatch),
+    });
+    setCategoryFormOpen(true);
+  };
+
+  const openEditCategoryForm = (category: TournamentCategory) => {
+    setEditingCategory(category);
+    setCategoryFormError(null);
+    const groupsInCategory = (activeTourneyDetail?.groups || []).filter(
+      (g) => g.categoryId === category.id
+    );
+    setCategoryForm({
+      name: category.name || '',
+      format: category.format || 'group_stage_knockout',
+      matchType: category.matchType || 'doubles',
+      pairGender: (category.pairGender || '') as CategoryFormState['pairGender'],
+      level: category.level || '',
+      groupCount: Math.max(1, groupsInCategory.length || 1),
+      hasThirdPlaceMatch: Boolean(category.hasThirdPlaceMatch),
+    });
+    setCategoryFormOpen(true);
+  };
+
+  const handleSaveCategory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedTourneyId || !activeClub || categorySaving) return;
+    if (!isClubAdmin) {
+      setCategoryFormError('Chỉ Admin CLB mới có quyền quản lý hạng mục. Vui lòng đăng nhập Admin.');
+      return;
+    }
+    if (isTournamentCompleted) {
+      setCategoryFormError('Giải đấu đã kết thúc, không thể thêm/sửa hạng mục.');
+      return;
+    }
+    if (categoryForm.matchType === 'singles' && categoryForm.pairGender === 'mixed') {
+      setCategoryFormError('Thể thức 1-1 không thể là Đôi nam nữ. Vui lòng chọn Đơn nam hoặc Đơn nữ.');
+      return;
+    }
+    if (categoryForm.format !== 'knockout' && categoryForm.groupCount > publicConfig.maxTournamentGroups) {
+      setCategoryFormError(`Số bảng tối đa hiện tại là ${publicConfig.maxTournamentGroups} bảng.`);
+      return;
+    }
+    const fallbackName = defaultCategoryName(
+      categoryForm.matchType,
+      categoryForm.pairGender,
+      categoryForm.level.trim()
+    );
+    const name = categoryForm.name.trim() || fallbackName;
+    if (!name) {
+      setCategoryFormError('Vui lòng nhập tên hạng mục.');
+      return;
+    }
+    setCategorySaving(true);
+    setCategoryFormError(null);
+    try {
+      const payload = {
+        name,
+        format: categoryForm.format,
+        matchType: categoryForm.matchType,
+        pairGender: categoryForm.pairGender,
+        level: categoryForm.level.trim(),
+        groupCount: categoryForm.format === 'knockout' ? 1 : categoryForm.groupCount,
+        autoAdvanceKnockout: activeTourneyDetail?.tournament.autoAdvanceKnockout ?? true,
+        hasThirdPlaceMatch: categoryForm.hasThirdPlaceMatch,
+      };
+      let saved: TournamentCategory;
+      if (editingCategory) {
+        saved = await api.updateTournamentCategory(
+          selectedTourneyId,
+          editingCategory.id,
+          payload,
+          getAuthTokenForClub(activeClub.id)
+        );
+      } else {
+        saved = await api.createTournamentCategory(
+          selectedTourneyId,
+          payload,
+          getAuthTokenForClub(activeClub.id)
+        );
+      }
+      setCategoryFormOpen(false);
+      setEditingCategory(null);
+      await loadDetail(selectedTourneyId);
+      if (saved?.id) setCategoryFilter(saved.id);
+      showToast('success', editingCategory ? 'Đã cập nhật hạng mục.' : 'Đã thêm hạng mục mới.');
+    } catch (err: any) {
+      console.error('Failed to save category:', err);
+      setCategoryFormError(getApiErrorMessage(err, 'Không thể lưu hạng mục.'));
+    } finally {
+      setCategorySaving(false);
+    }
+  };
+
+  const confirmDeleteCategory = async () => {
+    if (!categoryDeleteConfirm || !selectedTourneyId || !activeClub || categorySaving) return;
+    if (!isClubAdmin) {
+      setCategoryDeleteError('Chỉ Admin CLB mới có quyền xóa hạng mục. Vui lòng đăng nhập Admin.');
+      return;
+    }
+    const target = categoryDeleteConfirm;
+    setCategorySaving(true);
+    setCategoryDeleteError(null);
+    try {
+      await api.deleteTournamentCategory(
+        selectedTourneyId,
+        target.id,
+        getAuthTokenForClub(activeClub.id)
+      );
+      setCategoryDeleteConfirm(null);
+      await loadDetail(selectedTourneyId);
+      setCategoryFilter((prev) => (prev === target.id ? 'all' : prev));
+      showToast('success', `Đã xóa hạng mục "${target.name}".`);
+    } catch (err: any) {
+      console.error('Failed to delete category:', err);
+      setCategoryDeleteError(getApiErrorMessage(err, 'Không thể xóa hạng mục.'));
+    } finally {
+      setCategorySaving(false);
     }
   };
 
@@ -1315,6 +2197,34 @@ export const TournamentsView: React.FC = () => {
     }
   };
 
+  const handleDownloadImportTemplate = async () => {
+    if (!selectedTourneyId || !activeClub || downloadingTemplate) return;
+    if (!isClubAdmin) {
+      setImportError('Chỉ Admin CLB mới có quyền tải file mẫu nhập VĐV. Vui lòng đăng nhập Admin!');
+      return;
+    }
+    setImportError(null);
+    setDownloadingTemplate(true);
+    try {
+      const blob = await api.downloadTournamentImportTemplate(
+        selectedTourneyId,
+        getAuthTokenForClub(activeClub.id)
+      );
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'varena-mau-nhap-vdv.xlsx';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+    } catch (err: any) {
+      setImportError(err?.message || 'Không thể tải file mẫu nhập VĐV');
+    } finally {
+      setDownloadingTemplate(false);
+    }
+  };
+
   const handlePreviewImport = async () => {
     if (!selectedTourneyId || !activeClub) return;
     if (previewingImport) return;
@@ -1326,7 +2236,7 @@ export const TournamentsView: React.FC = () => {
       setImportError('Vui lòng dán danh sách VĐV hoặc chọn file .xlsx / .csv để xem trước.');
       return;
     }
-    if (importGroupCount > publicConfig.maxTournamentGroups) {
+    if (importMode === 'auto' && importGroupCount > publicConfig.maxTournamentGroups) {
       setImportError(`Số bảng tối đa hiện tại là ${publicConfig.maxTournamentGroups} bảng.`);
       return;
     }
@@ -1339,13 +2249,18 @@ export const TournamentsView: React.FC = () => {
           filename: importFileName || undefined,
           text: importBase64 ? undefined : importText,
           base64Content: importBase64 || undefined,
-          groupCount: importGroupCount,
-          mode: 'balanced',
+          groupCount: importMode === 'auto' ? importGroupCount : undefined,
+          mode: importMode,
         },
         getAuthTokenForClub(activeClub.id)
       );
       setImportPreview(preview);
-      showToast('success', 'Đã tạo xem trước ghép cặp và chia bảng. Kiểm tra rồi bấm Lưu.');
+      showToast(
+        'success',
+        importMode === 'existing'
+          ? 'Đã tạo xem trước ghép cặp theo bảng có sẵn. Kiểm tra rồi bấm Lưu.'
+          : 'Đã tạo xem trước ghép cặp và chia bảng. Kiểm tra rồi bấm Lưu.'
+      );
     } catch (err: any) {
       setImportError(err?.message || 'Không thể phân tích dữ liệu nhập');
       setImportPreview(null);
@@ -1471,36 +2386,19 @@ export const TournamentsView: React.FC = () => {
       setScoreFormError("Giải đấu chưa bắt đầu. Vui lòng bấm 'Bắt Đầu Giải' trước khi nhập kết quả.");
       return;
     }
-
-    if (scoreTeam1 === '' || scoreTeam2 === '') {
-      setScoreFormError('Vui lòng nhập tỉ số cho cả hai bên.');
-      return;
-    }
-    const s1 = Number(scoreTeam1);
-    const s2 = Number(scoreTeam2);
-    if (!Number.isInteger(s1) || !Number.isInteger(s2) || s1 < 0 || s2 < 0) {
-      setScoreFormError('Tỉ số phải là số nguyên không âm.');
-      return;
-    }
-    if (s1 === s2) {
-      setScoreFormError('Tỉ số hòa không hợp lệ, hai bên phải có điểm khác nhau.');
-      return;
-    }
-    if (!matchWinnerTeamId) {
-      setScoreFormError('Vui lòng chọn đội thắng.');
-      return;
-    }
     if (recordingMatch.team1Id == null || recordingMatch.team2Id == null) {
       setScoreFormError('Trận đấu chưa đủ hai đội để xác định đội thắng.');
       return;
     }
-    if (matchWinnerTeamId !== recordingMatch.team1Id && matchWinnerTeamId !== recordingMatch.team2Id) {
-      setScoreFormError('Đội thắng phải là một trong hai đội của trận.');
-      return;
-    }
-    const derivedWinner = s1 > s2 ? recordingMatch.team1Id : recordingMatch.team2Id;
-    if (matchWinnerTeamId !== derivedWinner) {
-      setScoreFormError('Đội thắng không khớp với tỉ số. Vui lòng chọn lại đội thắng hoặc sửa tỉ số.');
+    const validation = validateManualScoreInput(
+      scoreSets,
+      recordingRules,
+      recordingMatch.team1Id,
+      recordingMatch.team2Id,
+      matchWinnerTeamId
+    );
+    if (validation.error) {
+      setScoreFormError(validation.error);
       return;
     }
 
@@ -1508,18 +2406,19 @@ export const TournamentsView: React.FC = () => {
     setScoreFormError(null);
     try {
       await api.updateTournamentMatchScore(selectedTourneyId, recordingMatch.id, {
-        score: `${s1}-${s2}`,
-        winnerTeamId: matchWinnerTeamId,
-        pointsDiff: Math.abs(s1 - s2),
+        score: validation.scoreText,
+        winnerTeamId: validation.winnerTeamId,
+        pointsDiff: validation.pointsDiff,
       }, getAuthTokenForClub(activeClub.id));
 
       setRecordingMatch(null);
+      setScoreSets([]);
       clearLiveErrorForMatch(recordingMatch.id);
       await refreshTournamentState(selectedTourneyId, activeClub.id);
-      showToast('success', `Đã lưu tỉ số ${s1}-${s2} và cập nhật bảng xếp hạng.`);
+      showToast('success', `Đã lưu tỉ số ${validation.scoreText} và cập nhật bảng xếp hạng.`);
     } catch (err: any) {
       console.error('Failed to update match score:', err);
-      setScoreFormError(err.message || 'Không thể cập nhật kết quả trận.');
+      setScoreFormError(getApiErrorMessage(err, 'Không thể cập nhật kết quả trận.'));
     } finally {
       setSavingAction(null);
     }
@@ -1574,23 +2473,29 @@ export const TournamentsView: React.FC = () => {
     });
   };
 
-  const openRecordMatchModal = (match: TournamentMatch) => {
-    if (match.status !== 'completed') {
-      void handleStartTournamentLive(match);
+  const openManualScoreModal = (match: TournamentMatch) => {
+    clearLiveErrorForMatch(match.id);
+    if (isTournamentScheduled) {
+      showToast('error', "Giải đấu chưa bắt đầu. Vui lòng bấm 'Bắt Đầu Giải' trước khi nhập kết quả.");
       return;
     }
-    clearLiveErrorForMatch(match.id);
-    setRecordingMatch(match);
-    const singleSet = /^\s*(\d+)\s*-\s*(\d+)\s*$/.exec(match.score || '');
-    if (match.status === 'completed' && singleSet) {
-      setScoreTeam1(Number(singleSet[1]));
-      setScoreTeam2(Number(singleSet[2]));
-    } else {
-      setScoreTeam1('');
-      setScoreTeam2('');
+    const rules = rulesForMatch(match);
+    const maxSets = manualScoreMaxSets(rules);
+    const parsed = match.status === 'completed' ? scoreTextParts(match.score) : [];
+    const rowCount = Math.max(maxSets, parsed.length);
+    const rows: Array<{ t1: string; t2: string }> = [];
+    for (let i = 0; i < rowCount; i += 1) {
+      const part = parsed[i];
+      rows.push(part ? { t1: String(part[0]), t2: String(part[1]) } : { t1: '', t2: '' });
     }
+    setRecordingMatch(match);
+    setScoreSets(rows);
     setScoreFormError(null);
     setMatchWinnerTeamId(match.status === 'completed' ? match.winnerTeamId || null : null);
+  };
+
+  const openRecordMatchModal = (match: TournamentMatch) => {
+    openManualScoreModal(match);
   };
 
   const handleResetMatchResult = async () => {
@@ -1636,6 +2541,9 @@ export const TournamentsView: React.FC = () => {
     }
     setEditingMatch(match);
     setEditMatchError(null);
+    setEditMatchCategoryId(
+      match.categoryId != null ? String(match.categoryId) : firstCategoryId != null ? String(firstCategoryId) : ''
+    );
     setEditMatchStage(match.stage as KnockoutMatchDraft['stage']);
     setEditMatchRoundName(match.roundName || '');
     setEditMatchGroupId(match.groupId ? String(match.groupId) : '');
@@ -1676,6 +2584,7 @@ export const TournamentsView: React.FC = () => {
         selectedTourneyId,
         editingMatch.id,
         {
+          categoryId: editMatchCategoryId ? Number(editMatchCategoryId) : firstCategoryId,
           stage: editMatchStage,
           roundName: editMatchRoundName.trim() || (editMatchStage === 'group' ? 'Vòng bảng' : 'Trận đấu'),
           groupId: editMatchStage === 'group' && editMatchGroupId ? Number(editMatchGroupId) : null,
@@ -1738,26 +2647,51 @@ export const TournamentsView: React.FC = () => {
     if (detail) {
       const isPlaceholder = (name?: string | null) =>
         !name || !name.trim() || name === 'Chờ xác định';
+      const targetCategory = activeCategory || tournamentCategories[0] || null;
+      const targetMatches = targetCategory
+        ? detail.matches.filter(
+            (m) =>
+              m.categoryId === targetCategory.id ||
+              (m.categoryId == null && targetCategory.id === firstCategoryId)
+          )
+        : detail.matches;
+      setChampName(
+        isPlaceholder(targetCategory?.championTeam)
+          ? isPlaceholder(detail.tournament.championTeam)
+            ? ''
+            : detail.tournament.championTeam || ''
+          : targetCategory?.championTeam || ''
+      );
+      setRunnerUpName(
+        isPlaceholder(targetCategory?.runnerUpTeam)
+          ? detail.tournament.runnerUpTeam || ''
+          : targetCategory?.runnerUpTeam || ''
+      );
+      setThirdPlaceName(
+        isPlaceholder(targetCategory?.thirdPlaceTeam)
+          ? detail.tournament.thirdPlaceTeam || ''
+          : targetCategory?.thirdPlaceTeam || ''
+      );
 
-      const final = detail.matches.find(
+      const final = targetMatches.find(
         (m) => m.stage === 'final' && m.status === 'completed' && m.winnerTeamId
       );
       if (final) {
         const winner = detail.teams.find((t) => t.id === final.winnerTeamId);
         const loserId = final.team1Id === final.winnerTeamId ? final.team2Id : final.team1Id;
         const loser = detail.teams.find((t) => t.id === loserId);
-        if (winner && isPlaceholder(detail.tournament.championTeam)) {
+        if (winner && isPlaceholder(targetCategory?.championTeam) && isPlaceholder(detail.tournament.championTeam)) {
           setChampName(winner.name);
         }
-        if (loser && isPlaceholder(detail.tournament.runnerUpTeam)) {
+        if (loser && isPlaceholder(targetCategory?.runnerUpTeam) && isPlaceholder(detail.tournament.runnerUpTeam)) {
           setRunnerUpName(loser.name);
         }
       }
 
-      const thirdPlace = detail.matches.find(
+      const thirdPlace = targetMatches.find(
         (m) => m.stage === 'third_place' && m.status === 'completed' && m.winnerTeamId
       );
-      if (thirdPlace && isPlaceholder(detail.tournament.thirdPlaceTeam)) {
+      if (thirdPlace && isPlaceholder(targetCategory?.thirdPlaceTeam) && isPlaceholder(detail.tournament.thirdPlaceTeam)) {
         const bronze = detail.teams.find((t) => t.id === thirdPlace.winnerTeamId);
         if (bronze) setThirdPlaceName(bronze.name);
       }
@@ -1765,7 +2699,7 @@ export const TournamentsView: React.FC = () => {
     setShowPodiumModal(true);
   };
 
-  const openCreateBracketMatchModal = (draft: KnockoutMatchDraft) => {
+  const openCreateBracketMatchModal = (draft: KnockoutMatchDraft, categoryId?: number | null) => {
     if (isTournamentCompleted) {
       showToast('error', 'Giải đấu đã kết thúc, không thể thêm trận hoặc xếp lịch mới.');
       return;
@@ -1774,6 +2708,15 @@ export const TournamentsView: React.FC = () => {
       (activeTourneyDetail?.teams || []).filter((team) => team.isPending).map((team) => team.id)
     );
     setMatchFormError(null);
+    setNewMatchCategoryId(
+      categoryId != null
+        ? String(categoryId)
+        : activeCategory
+          ? String(activeCategory.id)
+          : firstCategoryId != null
+            ? String(firstCategoryId)
+            : ''
+    );
     setNewMatchStage(draft.stage);
     setNewMatchRoundName(draft.roundName);
     setNewMatchGroupId('');
@@ -1812,6 +2755,7 @@ export const TournamentsView: React.FC = () => {
       await api.addTournamentMatch(
         selectedTourneyId,
         {
+          categoryId: newMatchCategoryId ? Number(newMatchCategoryId) : firstCategoryId,
           stage: newMatchStage,
           roundName: newMatchRoundName.trim() || 'Trận Vòng Loại',
           groupId: newMatchStage === 'group' && newMatchGroupId ? Number(newMatchGroupId) : null,
@@ -1988,12 +2932,22 @@ export const TournamentsView: React.FC = () => {
       showToast('error', 'Giải đấu đã kết thúc, không thể thêm trận hoặc xếp lịch mới.');
       return;
     }
-    const eligibleCount = activeTourneyDetail
-      ? activeTourneyDetail.teams.filter((team) => !team.isPending).length
-      : 0;
-    if (activeTourneyDetail && eligibleCount < 2) {
+    const targetCategoryId = activeCategory ? activeCategory.id : null;
+    const scopeTeamsForSchedule = activeTourneyDetail
+      ? activeTourneyDetail.teams.filter(
+          (team) =>
+            !team.isPending &&
+            (targetCategoryId == null
+              ? true
+              : team.categoryId === targetCategoryId ||
+                (team.categoryId == null && targetCategoryId === firstCategoryId))
+        )
+      : [];
+    if (activeTourneyDetail && scopeTeamsForSchedule.length < 2) {
       setScheduleMessage(
-        'Cần ít nhất 2 đội hợp lệ (không phải đội chờ bổ sung) ở bước 2 trước khi xếp trận.'
+        activeCategory
+          ? `Hạng mục "${activeCategory.name}" cần ít nhất 2 đội hợp lệ (không phải đội chờ bổ sung) trước khi xếp trận.`
+          : 'Cần ít nhất 2 đội hợp lệ (không phải đội chờ bổ sung) ở bước 2 trước khi xếp trận.'
       );
       return;
     }
@@ -2003,7 +2957,8 @@ export const TournamentsView: React.FC = () => {
       setScheduleMessage(null);
       const result = await api.autoScheduleTournament(
         selectedTourneyId,
-        getAuthTokenForClub(activeClub.id)
+        getAuthTokenForClub(activeClub.id),
+        targetCategoryId
       );
       await loadDetail(selectedTourneyId);
       setScheduleMessage(result.message);
@@ -2015,26 +2970,46 @@ export const TournamentsView: React.FC = () => {
   };
 
   const openManualMatch = () => {
-    const hasGroupStage = activeTourneyDetail
-      ? activeTourneyDetail.tournament.format !== 'knockout'
-      : true;
+    const manualCategory = activeCategory || tournamentCategories[0] || null;
+    const hasGroupStage = manualCategory
+      ? manualCategory.format !== 'knockout'
+      : activeTourneyDetail
+        ? activeTourneyDetail.tournament.format !== 'knockout'
+        : true;
     const teamCount = activeTourneyDetail
-      ? activeTourneyDetail.teams.filter((team) => !team.isPending).length
+      ? activeTourneyDetail.teams.filter(
+          (team) =>
+            !team.isPending &&
+            (!manualCategory ||
+              team.categoryId === manualCategory.id ||
+              (team.categoryId == null && manualCategory.id === firstCategoryId))
+        ).length
       : 0;
     const knockoutStage = teamCount <= 2 ? 'final' : teamCount <= 4 ? 'semi_final' : 'quarter_final';
     const knockoutLabel = teamCount <= 2 ? 'Chung Kết Vô Địch' : teamCount <= 4 ? 'Bán Kết 1' : 'Tứ Kết 1';
-    openCreateBracketMatchModal({
-      stage: hasGroupStage ? 'group' : knockoutStage,
-      roundName: hasGroupStage ? 'Vòng Bảng' : knockoutLabel,
-      orderIndex: (activeTourneyDetail?.matches.length || 0) + 1,
-    });
+    const scopedCount = activeTourneyDetail
+      ? activeTourneyDetail.matches.filter(
+          (m) =>
+            !manualCategory ||
+            m.categoryId === manualCategory.id ||
+            (m.categoryId == null && manualCategory.id === firstCategoryId)
+        ).length
+      : 0;
+    openCreateBracketMatchModal(
+      {
+        stage: hasGroupStage ? 'group' : knockoutStage,
+        roundName: hasGroupStage ? 'Vòng Bảng' : knockoutLabel,
+        orderIndex: scopedCount + 1,
+      },
+      manualCategory?.id ?? null
+    );
   };
 
   const eligibleTeams = activeTourneyDetail
-    ? activeTourneyDetail.teams.filter((team) => !team.isPending)
+    ? activeTourneyDetail.teams.filter((team) => !team.isPending && matchesCategory(team.categoryId))
     : [];
   const pendingTeams = activeTourneyDetail
-    ? activeTourneyDetail.teams.filter((team) => team.isPending)
+    ? activeTourneyDetail.teams.filter((team) => team.isPending && matchesCategory(team.categoryId))
     : [];
   const tournamentGroupNameById = new Map(
     (activeTourneyDetail?.groups || []).map((group) => [group.id, group.name])
@@ -2045,17 +3020,72 @@ export const TournamentsView: React.FC = () => {
       label: team.name,
       hint: team.groupId ? tournamentGroupNameById.get(team.groupId) || undefined : undefined,
     }));
-  const newMatchTeamOptions = buildTeamOptions(eligibleTeams);
-  const editMatchTeamOptions = activeTourneyDetail
-    ? buildTeamOptions(
-        activeTourneyDetail.teams.filter(
-          (team) =>
-            !team.isPending ||
-            team.id === editingMatch?.team1Id ||
-            team.id === editingMatch?.team2Id
-        )
+  const teamsForCategory = (categoryIdStr: string, includeIds: Array<number | null | undefined> = []) => {
+    if (!activeTourneyDetail) return [];
+    const parsed = Number(categoryIdStr);
+    const resolvedId = Number.isFinite(parsed) && parsed > 0 ? parsed : firstCategoryId;
+    return activeTourneyDetail.teams.filter((team) => {
+      const inCategory =
+        resolvedId == null ||
+        team.categoryId === resolvedId ||
+        (team.categoryId == null && resolvedId === firstCategoryId);
+      if (!inCategory) return false;
+      return !team.isPending || includeIds.includes(team.id);
+    });
+  };
+  const groupsForCategory = (categoryIdStr: string) => {
+    if (!activeTourneyDetail) return [];
+    const parsed = Number(categoryIdStr);
+    const resolvedId = Number.isFinite(parsed) && parsed > 0 ? parsed : firstCategoryId;
+    return activeTourneyDetail.groups.filter(
+      (group) =>
+        resolvedId == null ||
+        group.categoryId === resolvedId ||
+        (group.categoryId == null && resolvedId === firstCategoryId)
+    );
+  };
+  const newMatchTeamOptions = buildTeamOptions(teamsForCategory(newMatchCategoryId));
+  const newMatchGroupOptions = groupsForCategory(newMatchCategoryId);
+  const newMatchPendingCount = (() => {
+    if (!activeTourneyDetail) return 0;
+    const parsed = Number(newMatchCategoryId);
+    const resolvedId = Number.isFinite(parsed) && parsed > 0 ? parsed : firstCategoryId;
+    return activeTourneyDetail.teams.filter(
+      (team) =>
+        team.isPending &&
+        (resolvedId == null ||
+          team.categoryId === resolvedId ||
+          (team.categoryId == null && resolvedId === firstCategoryId))
+    ).length;
+  })();
+  const editMatchTeamOptions = buildTeamOptions(
+    teamsForCategory(editMatchCategoryId, [editingMatch?.team1Id, editingMatch?.team2Id])
+  );
+  const editMatchGroupOptions = groupsForCategory(editMatchCategoryId);
+  const editTeamCategory =
+    tournamentCategories.find((c) => String(c.id) === editTeamCategoryId) ||
+    tournamentCategories[0] ||
+    null;
+  const editTeamMatchesDoubles = (editTeamCategory?.matchType || 'doubles') === 'doubles';
+  const editTeamGroups = activeTourneyDetail
+    ? activeTourneyDetail.groups.filter(
+        (g) =>
+          !editTeamCategory ||
+          g.categoryId === editTeamCategory.id ||
+          (g.categoryId == null && tournamentCategories.length <= 1)
       )
     : [];
+  const editTeamPlayerOptions = [
+    ...members.map((m) => ({
+      value: String(m.id),
+      label: m.name,
+      hint:
+        [m.level ? getLevelLabel(m.level) : '', m.gender ? getGenderLabel(m.gender) : '']
+          .filter(Boolean)
+          .join(' · ') || undefined,
+    })),
+    { value: GUEST_PLAYER, label: 'Khách ngoài CLB (nhập tay)' },
+  ];
   const recordingTeam1Name = recordingMatch && activeTourneyDetail
     ? activeTourneyDetail.teams.find((t) => t.id === recordingMatch.team1Id)?.name || 'Đội 1'
     : 'Đội 1';
@@ -2063,11 +3093,11 @@ export const TournamentsView: React.FC = () => {
     ? activeTourneyDetail.teams.find((t) => t.id === recordingMatch.team2Id)?.name || 'Đội 2'
     : 'Đội 2';
   const nextKnockoutLabel =
-    activeTourneyDetail && activeTourneyDetail.groups.length >= 4
+    scopedGroups.length >= 4
       ? 'Tứ Kết'
-      : activeTourneyDetail && activeTourneyDetail.groups.length === 2
+      : scopedGroups.length === 2
         ? 'Bán Kết'
-        : activeTourneyDetail && activeTourneyDetail.groups.length === 1
+        : scopedGroups.length === 1
           ? 'Chung Kết'
           : 'Bán Kết';
   const hasTournamentRoster = Boolean(
@@ -2089,6 +3119,71 @@ export const TournamentsView: React.FC = () => {
     : 0;
 
   const tournamentCourts: TournamentCourt[] = activeTourneyDetail?.tournament.courts || [];
+  const isPodiumNameSet = (name?: string | null) =>
+    Boolean(name && name.trim() && name.trim() !== 'Chờ xác định');
+  const podiumEntries = tournamentCategories.length > 1
+    ? tournamentCategories
+        .filter((cat) => isPodiumNameSet(cat.championTeam))
+        .map((cat) => ({
+          key: `category-${cat.id}`,
+          title: cat.name,
+          meta: categoryMetaLabel(cat),
+          champion: cat.championTeam || '',
+          runnerUp: isPodiumNameSet(cat.runnerUpTeam) ? cat.runnerUpTeam : 'Chưa xác định',
+          thirdPlace: isPodiumNameSet(cat.thirdPlaceTeam) ? cat.thirdPlaceTeam : 'Chưa xác định',
+          hasThirdPlaceMatch: Boolean(cat.hasThirdPlaceMatch),
+        }))
+    : activeTourneyDetail && isPodiumNameSet(activeTourneyDetail.tournament.championTeam)
+      ? [{
+          key: 'tournament',
+          title: '',
+          meta: '',
+          champion: activeTourneyDetail.tournament.championTeam || '',
+          runnerUp: activeTourneyDetail.tournament.runnerUpTeam || 'Chưa xác định',
+          thirdPlace: activeTourneyDetail.tournament.thirdPlaceTeam || 'Chưa xác định',
+          hasThirdPlaceMatch: Boolean(
+            tournamentCategories[0]?.hasThirdPlaceMatch ?? activeTourneyDetail.tournament.hasThirdPlaceMatch
+          ),
+        }]
+      : [];
+  const scheduleTrackCategory = activeCategory || tournamentCategories[0] || null;
+  const scheduleTrackFormat =
+    scheduleTrackCategory?.format || activeTourneyDetail?.tournament.format || 'group_stage_knockout';
+  const scheduleAutoAdvance =
+    scheduleTrackCategory?.autoAdvanceKnockout ?? activeTourneyDetail?.tournament.autoAdvanceKnockout ?? true;
+  const podiumHasThirdPlace = scheduleTrackCategory
+    ? Boolean(scheduleTrackCategory.hasThirdPlaceMatch)
+    : Boolean(activeTourneyDetail?.tournament.hasThirdPlaceMatch);
+  const standingsCategories: TournamentCategory[] =
+    tournamentCategories.length === 0
+      ? []
+      : categoryFilterAll
+        ? tournamentCategories
+        : activeCategory
+          ? [activeCategory]
+          : [tournamentCategories[0]];
+  const scheduleConflicts = activeTourneyDetail
+    ? computeMatchConflicts(
+        activeTourneyDetail.matches,
+        activeTourneyDetail.teams,
+        tournamentCourts,
+        categoryNameFor,
+        members
+      )
+    : [];
+  const courtOverview = tournamentCourts.map((court) => ({
+    court,
+    matches: (activeTourneyDetail?.matches || [])
+      .filter((m) => m.courtId === court.id)
+      .slice()
+      .sort(
+        (a, b) =>
+          (toTimeInputValue(a.scheduledAt) || '99:99').localeCompare(
+            toTimeInputValue(b.scheduledAt) || '99:99'
+          ) || a.orderIndex - b.orderIndex
+      ),
+  }));
+  const unscheduledMatches = (activeTourneyDetail?.matches || []).filter((m) => !m.courtId);
   const liveCount = Object.keys(liveByMatchId).length;
   const canViewCourtsTab = isClubAdmin || refereeTabAccess === 'allowed';
   const tournamentTabs: Array<{
@@ -2198,12 +3293,6 @@ export const TournamentsView: React.FC = () => {
           Chỉnh Sửa Thông Tin Giải Đấu
         </h3>
       )}
-      {createFormError && (
-        <p className="text-xs font-semibold text-rose-400 flex items-start gap-1.5">
-          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-          <span>{createFormError}</span>
-        </p>
-      )}
       <div>
         <label className="text-xs font-bold text-slate-400 block mb-1">Tên Giải Đấu *</label>
         <input
@@ -2215,78 +3304,206 @@ export const TournamentsView: React.FC = () => {
         />
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-        <div>
-          <label className="text-xs font-bold text-slate-400 block mb-1">Bộ Môn Thi Đấu</label>
-          <select
-            value={newTourneySport}
-            onChange={(e) => {
-              const nextSport = e.target.value;
-              setNewTourneySport(nextSport);
-              setNewTourneyLiveRules(rulesToForm(defaultLiveRulesForSport(nextSport)));
-              setCreateFormError(null);
-            }}
-            className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
-          >
-            <option value="Cầu lông">Cầu lông</option>
-            <option value="Pickleball">Pickleball</option>
-            <option value="Tennis">Tennis</option>
-            <option value="Bóng bàn">Bóng bàn</option>
-            <option value="Khác">Khác</option>
-            {!SPORT_OPTIONS.includes(newTourneySport) && (
-              <option value={newTourneySport}>{newTourneySport}</option>
-            )}
-          </select>
-        </div>
-        <div>
-          <label className="text-xs font-bold text-slate-400 block mb-1">Hình Thức</label>
-          <select
-            value={newTourneyMatchType}
-            onChange={(e: any) => setNewTourneyMatchType(e.target.value)}
-            className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
-          >
-            <option value="doubles">Đôi (2-2)</option>
-            <option value="singles">Đơn (1-1)</option>
-          </select>
-        </div>
-        <div>
-          <label className="text-xs font-bold text-slate-400 block mb-1">Thể Thức Thi Đấu</label>
-          <select
-            value={newTourneyFormat}
-            onChange={(e: any) => setNewTourneyFormat(e.target.value)}
-            className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
-          >
-            <option value="group_stage_knockout">Chia bảng + Loại trực tiếp</option>
-            <option value="round_robin">Vòng tròn tính điểm</option>
-            <option value="knockout">Loại trực tiếp (Knockout)</option>
-          </select>
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        {newTourneyFormat !== 'knockout' && (
+      {isEditingTournament && isTournamentCompleted ? (
+        <div className="space-y-3">
+          <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2.5 text-[11px] font-semibold text-amber-200 flex items-start gap-1.5">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>
+              Giải đấu đã kết thúc: chỉ có thể sửa Tên giải, Mô tả, Quy định/Ghi chú và Cơ cấu giải thưởng.
+              Hạng mục, thể thức, bảng đấu, luật tính điểm, sân và kết quả thi đấu được khóa để giữ nguyên BXH và bục vinh danh.
+            </span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="text-xs font-bold text-slate-400 block mb-1">Mô Tả Giải</label>
+              <textarea
+                rows={2}
+                value={newTourneyDesc}
+                onChange={(e) => { setNewTourneyDesc(e.target.value); setCreateFormError(null); }}
+                placeholder="Tùy chọn — để trống nếu chưa có mô tả"
+                data-testid="tournament-edit-description"
+                className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-bold text-slate-400 block mb-1">Quy Định / Ghi Chú</label>
+              <textarea
+                rows={2}
+                value={newTourneyRules}
+                onChange={(e) => { setNewTourneyRules(e.target.value); setCreateFormError(null); }}
+                placeholder="Tùy chọn — để trống nếu chưa có quy định"
+                data-testid="tournament-edit-rules"
+                className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
+              />
+            </div>
+          </div>
           <div>
-            <label className="text-xs font-bold text-slate-400 block mb-1">Số Bảng Đấu</label>
+            <label className="text-xs font-bold text-slate-400 block mb-1">Cơ Cấu Giải Thưởng</label>
+            <input
+              type="text"
+              value={newTourneyPrize}
+              onChange={(e) => setNewTourneyPrize(e.target.value)}
+              placeholder="Tùy chọn — để trống nếu chưa có"
+              className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
+            />
+          </div>
+        </div>
+      ) : (
+        <>
+      <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3.5 space-y-3">
+        <div>
+          <p className="text-xs font-extrabold uppercase tracking-wider text-slate-300">Hạng Mục Chính</p>
+          <p className="text-[11px] text-slate-500 mt-0.5">
+            Một giải có thể gồm nhiều hạng mục (thể thức 2-2 hoặc 1-1), mỗi hạng mục có loại và trình độ riêng.
+            Chọn &quot;Đôi nam nữ&quot; cho cặp nam + nữ; phân trình độ bằng ô &quot;Hạng&quot; (VD: A, B, Hạng 2).
+          </p>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <div>
+            <label className="text-xs font-bold text-slate-400 block mb-1">Bộ Môn Thi Đấu</label>
             <select
-              value={groupCount}
-              onChange={(e) => { setGroupCount(Number(e.target.value)); setCreateFormError(null); }}
+              value={newTourneySport}
+              onChange={(e) => {
+                const nextSport = e.target.value;
+                setNewTourneySport(nextSport);
+                setNewTourneyLiveRules(rulesToForm(defaultLiveRulesForSport(nextSport)));
+                setCreateFormError(null);
+              }}
               className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
             >
-              {groupCountOptions.map((count) => (
-                <option key={count} value={count}>
-                  {count} Bảng{count > 1 ? ` (${Array.from({ length: count }, (_, i) => String.fromCharCode(65 + i)).join(', ')})` : ''}
+              <option value="Cầu lông">Cầu lông</option>
+              <option value="Pickleball">Pickleball</option>
+              <option value="Tennis">Tennis</option>
+              <option value="Bóng bàn">Bóng bàn</option>
+              <option value="Khác">Khác</option>
+              {!SPORT_OPTIONS.includes(newTourneySport) && (
+                <option value={newTourneySport}>{newTourneySport}</option>
+              )}
+            </select>
+          </div>
+          <div>
+            <label className="text-xs font-bold text-slate-400 block mb-1">Thể Thức</label>
+            <select
+              value={newTourneyMatchType}
+              onChange={(e) => {
+                const next = e.target.value as 'doubles' | 'singles';
+                setNewTourneyMatchType(next);
+                if (next === 'singles' && newCategoryGender === 'mixed') setNewCategoryGender('');
+                setCreateFormError(null);
+              }}
+              className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
+            >
+              <option value="doubles">2-2 (Đôi)</option>
+              <option value="singles">1-1 (Đơn)</option>
+            </select>
+          </div>
+          <div>
+            <label className="text-xs font-bold text-slate-400 block mb-1">Loại Hạng Mục</label>
+            <select
+              value={newCategoryGender}
+              onChange={(e) => {
+                setNewCategoryGender(e.target.value as CategoryDraft['pairGender']);
+                setCreateFormError(null);
+              }}
+              className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
+            >
+              {categoryTypeOptions(newTourneyMatchType).map((opt) => (
+                <option key={opt.value || 'none'} value={opt.value}>
+                  {opt.label}
                 </option>
               ))}
             </select>
-            <p className="text-[11px] text-slate-500 mt-1">
-              Tối đa {publicConfig.maxTournamentGroups} bảng theo cấu hình hệ thống (VARENA_MAX_TOURNAMENT_GROUPS),
-              không cố định 4 bảng.
-              {isEditingTournament
-                ? ' Không thể giảm số bảng nếu bảng bị bỏ vẫn còn đội hoặc trận, hoặc giải đã có kết quả thi đấu.'
-                : ''}
-            </p>
           </div>
+          <div>
+            <label className="text-xs font-bold text-slate-400 block mb-1">Hạng / Trình Độ</label>
+            <input
+              type="text"
+              value={newCategoryLevel}
+              onChange={(e) => { setNewCategoryLevel(e.target.value); setCreateFormError(null); }}
+              placeholder="VD: A, B, Hạng 2"
+              className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
+            />
+          </div>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div>
+            <label className="text-xs font-bold text-slate-400 block mb-1">Tên Hạng Mục (tùy chọn)</label>
+            <input
+              type="text"
+              value={newCategoryName}
+              onChange={(e) => { setNewCategoryName(e.target.value); setCreateFormError(null); }}
+              placeholder={defaultCategoryName(newTourneyMatchType, newCategoryGender, newCategoryLevel.trim())}
+              className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
+            />
+          </div>
+          <div>
+            <label className="text-xs font-bold text-slate-400 block mb-1">Thể Thức Thi Đấu</label>
+            <select
+              value={newTourneyFormat}
+              onChange={(e: any) => setNewTourneyFormat(e.target.value)}
+              className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
+            >
+              <option value="group_stage_knockout">Chia bảng + Loại trực tiếp</option>
+              <option value="round_robin">Vòng tròn tính điểm</option>
+              <option value="knockout">Loại trực tiếp (Knockout)</option>
+            </select>
+          </div>
+          {newTourneyFormat !== 'knockout' ? (
+            <div>
+              <label className="text-xs font-bold text-slate-400 block mb-1">Số Bảng Đấu</label>
+              <select
+                value={groupCount}
+                onChange={(e) => { setGroupCount(Number(e.target.value)); setCreateFormError(null); }}
+                className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
+              >
+                {groupCountOptions.map((count) => (
+                  <option key={count} value={count}>
+                    {count} Bảng{count > 1 ? ` (${Array.from({ length: count }, (_, i) => String.fromCharCode(65 + i)).join(', ')})` : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : (
+            <div />
+          )}
+        </div>
+        {newTourneyFormat !== 'knockout' && (
+          <p className="text-[11px] text-slate-500">
+            Tối đa {publicConfig.maxTournamentGroups} bảng theo cấu hình hệ thống (VARENA_MAX_TOURNAMENT_GROUPS),
+            không cố định 4 bảng.
+            {isEditingTournament
+              ? ' Không thể giảm số bảng nếu bảng bị bỏ vẫn còn đội hoặc trận, hoặc giải đã có kết quả thi đấu.'
+              : ''}
+          </p>
         )}
+        {newTourneyFormat === 'group_stage_knockout' && (
+          <label className="flex items-start gap-2.5 rounded-xl border border-slate-800 bg-slate-900/60 p-3 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={newTourneyAutoAdvance}
+              onChange={(e) => {
+                setNewTourneyAutoAdvance(e.target.checked);
+                setCreateFormError(null);
+              }}
+              disabled={savingAction !== null}
+              data-testid="tournament-auto-advance-checkbox"
+              className="mt-0.5 w-4 h-4 accent-emerald-500 cursor-pointer"
+            />
+            <span className="space-y-0.5">
+              <span className="block text-xs font-bold text-slate-200">
+                Tự động xếp vòng sau theo quy tắc Nhất bảng gặp Nhì bảng
+              </span>
+              <span className="block text-[11px] text-slate-500">
+                Khi bật, sau khi đủ kết quả vòng bảng hệ thống tự điền đội vào vòng loại trực tiếp
+                (Nhất bảng A gặp Nhì bảng B…) và tự đưa đội thắng lên vòng kế tiếp đến chung kết.
+                Khi tắt, bạn tự xếp cặp từng trận.
+              </span>
+            </span>
+          </label>
+        )}
+      </div>
+
+      <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3.5 space-y-3">
         <div>
           <label className="text-xs font-bold text-slate-400 block mb-1">Cơ Cấu Giải Thưởng</label>
           <input
@@ -2297,34 +3514,235 @@ export const TournamentsView: React.FC = () => {
             className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
           />
         </div>
+        {newTourneyFormat !== 'round_robin' && (
+          <label className="flex items-start gap-2.5 rounded-xl border border-slate-800 bg-slate-900/60 p-3 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={newTourneyThirdPlace}
+              onChange={(e) => {
+                setNewTourneyThirdPlace(e.target.checked);
+                setCreateFormError(null);
+              }}
+              disabled={savingAction !== null}
+              data-testid="tournament-third-place-checkbox"
+              className="mt-0.5 w-4 h-4 accent-emerald-500 cursor-pointer"
+            />
+            <span className="space-y-0.5">
+              <span className="block text-xs font-bold text-slate-200">Có trận tranh hạng Ba</span>
+              <span className="block text-[11px] text-slate-500">
+                Bật: sau vòng bán kết hệ thống tự tạo trận tranh hạng ba giữa hai đội thua bán kết và tự ghi nhận
+                đội thắng là hạng ba. Tắt: hai đội thua bán kết được ghi nhận đồng hạng ba.
+              </span>
+            </span>
+          </label>
+        )}
       </div>
 
-      {newTourneyFormat === 'group_stage_knockout' && (
-        <label className="flex items-start gap-2.5 rounded-xl border border-slate-800 bg-slate-950/60 p-3.5 cursor-pointer">
-          <input
-            type="checkbox"
-            checked={newTourneyAutoAdvance}
-            onChange={(e) => {
-              setNewTourneyAutoAdvance(e.target.checked);
+      <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3.5 space-y-3" data-testid="tournament-extra-categories">
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <p className="text-xs font-extrabold uppercase tracking-wider text-slate-300">
+              Các Hạng Mục Khác Trong Giải
+            </p>
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              Cùng dùng chung trang giải, sân thi đấu, trọng tài và lịch thi đấu. Mỗi hạng mục có đội, bảng,
+              kết quả và bục vinh danh riêng.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setExtraCategories((prev) => [
+                ...prev,
+                {
+                  key: `extra-${Date.now()}-${prev.length}`,
+                  name: '',
+                  format: 'group_stage_knockout',
+                  matchType: 'doubles',
+                  pairGender: '',
+                  level: '',
+                  groupCount: 2,
+                  hasThirdPlaceMatch: false,
+                },
+              ]);
               setCreateFormError(null);
             }}
-            disabled={savingAction !== null}
-            data-testid="tournament-auto-advance-checkbox"
-            className="mt-0.5 w-4 h-4 accent-emerald-500 cursor-pointer"
-          />
-          <span className="space-y-0.5">
-            <span className="block text-xs font-bold text-slate-200">
-              Tự động xếp vòng sau theo quy tắc Nhất bảng gặp Nhì bảng
-            </span>
-            <span className="block text-[11px] text-slate-500">
-              Khi bật, sau khi đủ kết quả vòng bảng hệ thống tự điền đội vào vòng loại trực tiếp
-              (Nhất bảng A gặp Nhì bảng B…) và tự đưa đội thắng lên vòng kế tiếp đến chung kết.
-              Khi tắt, bạn tự xếp cặp từng trận.
-            </span>
-          </span>
-        </label>
+            data-testid="tournament-add-category"
+            className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-bold text-emerald-400 transition cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            Thêm hạng mục
+          </button>
+        </div>
+        {extraCategories.length === 0 ? (
+          <p className="text-[11px] text-slate-500">
+            Chưa có hạng mục phụ. Bấm &quot;Thêm hạng mục&quot; để thêm VD: Đôi nữ, Đôi nam nữ, Đôi nam hạng 2…
+          </p>
+        ) : (
+          <div className="space-y-3">
+            {extraCategories.map((extra, idx) => (
+              <div
+                key={extra.key}
+                data-testid={`tournament-extra-category-${idx}`}
+                className="rounded-lg border border-slate-800 bg-slate-900/70 p-3 space-y-2.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold text-slate-400">
+                    Hạng mục {idx + 2}{extra.id ? ' · đã tạo' : ' · mới'}
+                  </span>
+                  {!extra.id && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setExtraCategories((prev) => prev.filter((item) => item.key !== extra.key));
+                        setCreateFormError(null);
+                      }}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-[11px] font-bold text-rose-400 cursor-pointer"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      Bỏ
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-400 block mb-1">Tên hạng mục</label>
+                    <input
+                      type="text"
+                      value={extra.name}
+                      onChange={(e) => {
+                        const value = e.target.value;
+                        setExtraCategories((prev) =>
+                          prev.map((item) => (item.key === extra.key ? { ...item, name: value } : item))
+                        );
+                      }}
+                      placeholder={defaultCategoryName(extra.matchType, extra.pairGender, extra.level.trim())}
+                      className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-400 block mb-1">Thể thức</label>
+                    <select
+                      value={extra.matchType}
+                      onChange={(e) => {
+                        const value = e.target.value as 'doubles' | 'singles';
+                        setExtraCategories((prev) =>
+                          prev.map((item) =>
+                            item.key === extra.key
+                              ? { ...item, matchType: value, pairGender: value === 'singles' && item.pairGender === 'mixed' ? '' : item.pairGender }
+                              : item
+                          )
+                        );
+                      }}
+                      className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-emerald-500"
+                    >
+                      <option value="doubles">2-2 (Đôi)</option>
+                      <option value="singles">1-1 (Đơn)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-400 block mb-1">Loại hạng mục</label>
+                    <select
+                      value={extra.pairGender}
+                      onChange={(e) => {
+                        const value = e.target.value as CategoryDraft['pairGender'];
+                        setExtraCategories((prev) =>
+                          prev.map((item) => (item.key === extra.key ? { ...item, pairGender: value } : item))
+                        );
+                      }}
+                      className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-emerald-500"
+                    >
+                      {categoryTypeOptions(extra.matchType).map((opt) => (
+                        <option key={opt.value || 'none'} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-400 block mb-1">Hạng / Trình Độ</label>
+                    <input
+                      type="text"
+                      value={extra.level}
+                      onChange={(e) => {
+                        const value = e.target.value;
+                        setExtraCategories((prev) =>
+                          prev.map((item) => (item.key === extra.key ? { ...item, level: value } : item))
+                        );
+                      }}
+                      placeholder="VD: A, B, Hạng 2"
+                      className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-end">
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-400 block mb-1">Thể thức thi đấu</label>
+                    <select
+                      value={extra.format}
+                      onChange={(e) => {
+                        const value = e.target.value as CategoryDraft['format'];
+                        setExtraCategories((prev) =>
+                          prev.map((item) => (item.key === extra.key ? { ...item, format: value } : item))
+                        );
+                      }}
+                      className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-emerald-500"
+                    >
+                      <option value="group_stage_knockout">Chia bảng + Loại trực tiếp</option>
+                      <option value="round_robin">Vòng tròn tính điểm</option>
+                      <option value="knockout">Loại trực tiếp (Knockout)</option>
+                    </select>
+                  </div>
+                  {extra.format !== 'knockout' ? (
+                    <div>
+                      <label className="text-[11px] font-bold text-slate-400 block mb-1">Số bảng đấu</label>
+                      <select
+                        value={extra.groupCount}
+                        onChange={(e) => {
+                          const value = Number(e.target.value);
+                          setExtraCategories((prev) =>
+                            prev.map((item) => (item.key === extra.key ? { ...item, groupCount: value } : item))
+                          );
+                        }}
+                        className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-emerald-500"
+                      >
+                        {tournamentGroupOptions.map((count) => (
+                          <option key={count} value={count}>
+                            {count} Bảng
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ) : (
+                    <div />
+                  )}
+                  {extra.format !== 'round_robin' && (
+                    <label className="flex items-center gap-2 text-[11px] font-semibold text-slate-300 pb-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={extra.hasThirdPlaceMatch}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setExtraCategories((prev) =>
+                            prev.map((item) => (item.key === extra.key ? { ...item, hasThirdPlaceMatch: checked } : item))
+                          );
+                        }}
+                        className="w-3.5 h-3.5 accent-emerald-500 cursor-pointer"
+                      />
+                      Có trận tranh hạng Ba
+                    </label>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+        </>
       )}
 
+      {!(isEditingTournament && isTournamentCompleted) && (
+        <>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <div>
           <label className="text-xs font-bold text-slate-400 block mb-1">Ngày Bắt Đầu (dd/mm/yyyy)</label>
@@ -2454,6 +3872,19 @@ export const TournamentsView: React.FC = () => {
           </p>
         )}
       </div>
+        </>
+      )}
+
+      {createFormError && (
+        <div
+          role="alert"
+          data-testid="tournament-form-error"
+          className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2.5 text-xs font-semibold text-rose-200 flex items-start gap-2"
+        >
+          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+          <span>{createFormError}</span>
+        </div>
+      )}
 
       <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-800">
         {(activeTourneyDetail || isEditingTournament) && (
@@ -2604,12 +4035,36 @@ export const TournamentsView: React.FC = () => {
                   <span className="text-xs px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-bold border border-emerald-500/30">
                     {activeTourneyDetail.tournament.sport || 'Cầu lông'}
                   </span>
-                  <span className="text-xs px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 font-bold border border-amber-500/30">
-                    {formatLabel}
-                  </span>
-                  <span className="text-xs px-2.5 py-0.5 rounded-full bg-cyan-500/20 text-cyan-300 font-bold border border-cyan-500/30">
-                    {activeTourneyDetail.tournament.matchType === 'doubles' ? 'Đôi Nam / Nữ' : 'Đơn'}
-                  </span>
+                  {tournamentCategories.length > 1 ? (
+                    tournamentCategories.map((cat) => (
+                      <span
+                        key={cat.id}
+                        data-testid={`tournament-category-badge-${cat.id}`}
+                        title={categoryMetaLabel(cat)}
+                        className="text-xs px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 font-bold border border-amber-500/30"
+                      >
+                        {cat.name}
+                      </span>
+                    ))
+                  ) : (
+                    <>
+                      <span className="text-xs px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 font-bold border border-amber-500/30">
+                        {formatLabel}
+                      </span>
+                      <span className="text-xs px-2.5 py-0.5 rounded-full bg-cyan-500/20 text-cyan-300 font-bold border border-cyan-500/30">
+                        {tournamentCategories[0]
+                          ? categoryMetaLabel({
+                              format: tournamentCategories[0].format,
+                              matchType: tournamentCategories[0].matchType,
+                              pairGender: tournamentCategories[0].pairGender,
+                              level: tournamentCategories[0].level,
+                            })
+                          : activeTourneyDetail.tournament.matchType === 'doubles'
+                            ? '2-2'
+                            : '1-1'}
+                      </span>
+                    </>
+                  )}
                   <span className={`text-xs px-2.5 py-0.5 rounded-full font-bold border ${getStatusMeta(activeTourneyDetail.tournament.status).className}`}>
                     {getStatusMeta(activeTourneyDetail.tournament.status).label}
                   </span>
@@ -2713,8 +4168,8 @@ export const TournamentsView: React.FC = () => {
             </div>
 
             {/* Vinh Danh Vô Địch - Podium Display */}
-            {activeTourneyDetail.tournament.championTeam && activeTourneyDetail.tournament.championTeam !== 'Chờ xác định' && (
-              <div className="mt-6 pt-6 border-t border-slate-800/80">
+            {podiumEntries.length > 0 && (
+              <div className="mt-6 pt-6 border-t border-slate-800/80" data-testid="tournament-podium-banner">
                 <div className="flex items-center justify-between mb-4">
                   <div className="text-xs font-bold uppercase tracking-wider text-amber-400 flex items-center gap-2">
                     <Sparkles className="w-4 h-4" />
@@ -2728,43 +4183,107 @@ export const TournamentsView: React.FC = () => {
                   </button>
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                  {/* 1st Place - Gold */}
-                  <div className="bg-gradient-to-b from-amber-500/20 to-slate-900 border-2 border-amber-400/80 rounded-2xl p-5 text-center relative shadow-xl shadow-amber-500/10">
-                    <div className="absolute -top-3 left-1/2 -translate-x-1/2 bg-amber-400 text-slate-950 text-xs font-black px-3 py-0.5 rounded-full shadow">
-                      🏆 NHÀ VÔ ĐỊCH
-                    </div>
-                    <div className="text-3xl my-2">🥇</div>
-                    <div className="text-base font-extrabold text-amber-300">
-                      {activeTourneyDetail.tournament.championTeam}
-                    </div>
-                  </div>
+                <div className="space-y-5">
+                  {podiumEntries.map((entry) => (
+                    <div key={entry.key} data-testid={`podium-entry-${entry.key}`}>
+                      {entry.title && (
+                        <div className="mb-2.5 flex items-center gap-2 flex-wrap">
+                          <span className="text-sm font-extrabold text-white">{entry.title}</span>
+                          {entry.meta && (
+                            <span className="text-[11px] font-semibold text-slate-400">{entry.meta}</span>
+                          )}
+                        </div>
+                      )}
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                        {/* 1st Place - Gold */}
+                        <div className="bg-gradient-to-b from-amber-500/20 to-slate-900 border-2 border-amber-400/80 rounded-2xl p-5 text-center relative shadow-xl shadow-amber-500/10">
+                          <div className="absolute -top-3 left-1/2 -translate-x-1/2 bg-amber-400 text-slate-950 text-xs font-black px-3 py-0.5 rounded-full shadow">
+                            🏆 NHÀ VÔ ĐỊCH
+                          </div>
+                          <div className="text-3xl my-2">🥇</div>
+                          <div className="text-base font-extrabold text-amber-300">
+                            {entry.champion}
+                          </div>
+                        </div>
 
-                  {/* 2nd Place - Silver */}
-                  <div className="bg-gradient-to-b from-slate-400/20 to-slate-900 border border-slate-400/60 rounded-2xl p-5 text-center relative">
-                    <div className="absolute -top-3 left-1/2 -translate-x-1/2 bg-slate-300 text-slate-950 text-xs font-black px-3 py-0.5 rounded-full shadow">
-                      🥈 Á QUÂN
-                    </div>
-                    <div className="text-3xl my-2">🥈</div>
-                    <div className="text-base font-extrabold text-slate-200">
-                      {activeTourneyDetail.tournament.runnerUpTeam || 'Chưa xác định'}
-                    </div>
-                  </div>
+                        {/* 2nd Place - Silver */}
+                        <div className="bg-gradient-to-b from-slate-400/20 to-slate-900 border border-slate-400/60 rounded-2xl p-5 text-center relative">
+                          <div className="absolute -top-3 left-1/2 -translate-x-1/2 bg-slate-300 text-slate-950 text-xs font-black px-3 py-0.5 rounded-full shadow">
+                            🥈 Á QUÂN
+                          </div>
+                          <div className="text-3xl my-2">🥈</div>
+                          <div className="text-base font-extrabold text-slate-200">
+                            {entry.runnerUp}
+                          </div>
+                        </div>
 
-                  {/* 3rd Place - Bronze */}
-                  <div className="bg-gradient-to-b from-orange-600/20 to-slate-900 border border-orange-500/50 rounded-2xl p-5 text-center relative">
-                    <div className="absolute -top-3 left-1/2 -translate-x-1/2 bg-amber-700 text-white text-xs font-black px-3 py-0.5 rounded-full shadow">
-                      🥉 HẠNG BA
+                        {/* 3rd Place - Bronze */}
+                        <div className="bg-gradient-to-b from-orange-600/20 to-slate-900 border border-orange-500/50 rounded-2xl p-5 text-center relative">
+                          <div className="absolute -top-3 left-1/2 -translate-x-1/2 bg-amber-700 text-white text-xs font-black px-3 py-0.5 rounded-full shadow">
+                            {entry.hasThirdPlaceMatch ? '🥉 HẠNG BA' : '🥉 ĐỒNG HẠNG BA'}
+                          </div>
+                          <div className="text-3xl my-2">🥉</div>
+                          <div className="text-base font-extrabold text-amber-500">
+                            {entry.thirdPlace}
+                          </div>
+                        </div>
+                      </div>
                     </div>
-                    <div className="text-3xl my-2">🥉</div>
-                    <div className="text-base font-extrabold text-amber-500">
-                      {activeTourneyDetail.tournament.thirdPlaceTeam || 'Chưa xác định'}
-                    </div>
-                  </div>
+                  ))}
                 </div>
               </div>
             )}
           </div>
+
+          {tournamentCategories.length > 1 && (
+            <div
+              className="rounded-2xl border border-slate-800 bg-slate-900/70 p-3.5 space-y-2"
+              data-testid="tournament-category-filter"
+            >
+              <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                Lọc theo hạng mục (dùng chung trang giải, link khán giả, trọng tài và hệ thống sân)
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="category-filter-all"
+                  onClick={() => setCategoryFilter('all')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer ${
+                    categoryFilterAll
+                      ? 'bg-emerald-600 border-emerald-500 text-white'
+                      : 'bg-slate-950 border-slate-700 text-slate-300 hover:border-slate-600'
+                  }`}
+                >
+                  Tất cả hạng mục ({activeTourneyDetail.teams.length} đội · {activeTourneyDetail.matches.length} trận)
+                </button>
+                {tournamentCategories.map((cat) => {
+                  const catTeams = activeTourneyDetail.teams.filter(
+                    (t) => t.categoryId === cat.id || (t.categoryId == null && cat.id === firstCategoryId)
+                  ).length;
+                  const catMatches = activeTourneyDetail.matches.filter(
+                    (m) => m.categoryId === cat.id || (m.categoryId == null && cat.id === firstCategoryId)
+                  ).length;
+                  const selected = categoryFilter === cat.id;
+                  return (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      data-testid={`category-filter-${cat.id}`}
+                      onClick={() => setCategoryFilter(cat.id)}
+                      title={categoryMetaLabel(cat)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer ${
+                        selected
+                          ? 'bg-emerald-600 border-emerald-500 text-white'
+                          : 'bg-slate-950 border-slate-700 text-slate-300 hover:border-slate-600'
+                      }`}
+                    >
+                      {cat.name} ({catTeams} đội · {catMatches} trận)
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {/* Tab Navigator */}
           <div
@@ -2824,10 +4343,389 @@ export const TournamentsView: React.FC = () => {
 
           {activeTab === 'info' && (
             <div className="space-y-4">
-              {isClubAdmin && (showCreateModal || isEditingTournament) ? (
+              {isClubAdmin && showCreateModal && !isEditingTournament ? (
+                createTournamentForm
+              ) : (
                 <>
-                  {createTournamentForm}
-                  {isEditingTournament && selectedTourneyId && (
+                  {isClubAdmin && isEditingTournament && createTournamentForm}
+                  <div className="bg-slate-900/90 rounded-2xl border border-slate-800 p-5 sm:p-6 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <h3 className="text-lg font-extrabold text-white flex items-center gap-2">
+                        <Trophy className="w-5 h-5 text-amber-400" />
+                        Thông Tin Giải Đấu
+                      </h3>
+                      {isClubAdmin && !isEditingTournament && (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={openEditTournament}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white transition cursor-pointer"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                            Sửa Thông Tin
+                          </button>
+                          <button
+                            type="button"
+                            onClick={openCreateTournamentForm}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-emerald-400 transition cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            Tạo Giải Mới
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+                      {([
+                        ['Bộ môn', activeTourneyDetail.tournament.sport || 'Cầu lông'],
+                        [
+                          'Hạng mục',
+                          tournamentCategories.length > 1
+                            ? `${tournamentCategories.length} hạng mục — ${tournamentCategories.map((c) => c.name).join(', ')}`
+                            : tournamentCategories[0]
+                              ? categoryMetaLabel(tournamentCategories[0])
+                              : formatLabel,
+                        ],
+                        ['Số bảng đấu', `${activeTourneyDetail.groups.length} bảng`],
+                        [
+                          'Sân thi đấu',
+                          tournamentCourts.length > 0
+                            ? `${tournamentCourts.length} sân — ${tournamentCourts.map((court) => court.name).join(', ')}`
+                            : 'Chưa cấu hình',
+                        ],
+                        [
+                          'Thời gian',
+                          activeTourneyDetail.tournament.startDate
+                            ? `${formatDateVn(activeTourneyDetail.tournament.startDate)}${activeTourneyDetail.tournament.endDate ? ` → ${formatDateVn(activeTourneyDetail.tournament.endDate)}` : ''}`
+                            : 'Chưa cập nhật',
+                        ],
+                        ...(tournamentCategories.length <= 1 &&
+                        (tournamentCategories[0]?.format || activeTourneyDetail.tournament.format) !== 'round_robin'
+                          ? [[
+                              'Hạng ba',
+                              (tournamentCategories[0]?.hasThirdPlaceMatch ?? activeTourneyDetail.tournament.hasThirdPlaceMatch)
+                                ? 'Có trận tranh hạng ba'
+                                : 'Đồng hạng ba (không có trận tranh hạng ba)',
+                            ]]
+                          : []),
+                        ...(activeTourneyDetail.tournament.prizePool?.trim()
+                          ? [['Cơ cấu thưởng', activeTourneyDetail.tournament.prizePool]]
+                          : []),
+                      ] as Array<[string, string]>).map(([label, value]) => (
+                        <div key={label} className="rounded-xl bg-slate-950/70 border border-slate-800 px-3.5 py-2.5">
+                          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">{label}</div>
+                          <div className="mt-1 font-semibold text-slate-100 break-words">{value}</div>
+                        </div>
+                      ))}
+                    </div>
+
+                    {(activeTourneyDetail.tournament.description?.trim() || activeTourneyDetail.tournament.rulesNote?.trim()) && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                        {activeTourneyDetail.tournament.description?.trim() && (
+                          <div className="rounded-xl bg-slate-950/70 border border-slate-800 px-3.5 py-2.5">
+                            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Mô tả</div>
+                            <div className="mt-1 text-slate-300 whitespace-pre-wrap">
+                              {activeTourneyDetail.tournament.description}
+                            </div>
+                          </div>
+                        )}
+                        {activeTourneyDetail.tournament.rulesNote?.trim() && (
+                          <div className="rounded-xl bg-slate-950/70 border border-slate-800 px-3.5 py-2.5">
+                            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Quy định / Ghi chú</div>
+                            <div className="mt-1 text-slate-300 whitespace-pre-wrap">
+                              {activeTourneyDetail.tournament.rulesNote}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {isClubAdmin && selectedTourneyId && (
+                    <div
+                      className="bg-slate-900/90 rounded-2xl border border-slate-800 p-5 sm:p-6 space-y-4"
+                      data-testid="tournament-category-panel"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div>
+                          <h3 className="text-base font-extrabold text-white">Hạng Mục Thi Đấu ({tournamentCategories.length})</h3>
+                          <p className="text-xs text-slate-400 mt-0.5">
+                            Mỗi hạng mục có thể thức (1-1/2-2), loại hạng mục, trình độ, đội, bảng đấu, kết quả và bục
+                            vinh danh riêng, cùng dùng chung sân thi đấu và trọng tài của giải.
+                          </p>
+                        </div>
+                        {!isTournamentCompleted && (
+                          <button
+                            type="button"
+                            onClick={openCreateCategoryForm}
+                            data-testid="category-add-btn"
+                            className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            Thêm hạng mục
+                          </button>
+                        )}
+                      </div>
+
+                      {isTournamentCompleted && (
+                        <p className="text-[11px] text-amber-300">
+                          Giải đấu đã kết thúc: danh sách hạng mục được khóa để giữ nguyên BXH và bục vinh danh.
+                        </p>
+                      )}
+
+                      {categoryDeleteConfirm && (
+                        <div
+                          className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3.5 space-y-2.5"
+                          data-testid="category-delete-confirm"
+                        >
+                          <p className="text-xs font-semibold text-rose-200">
+                            Xóa hạng mục &quot;{categoryDeleteConfirm.name}&quot; khỏi giải? Hạng mục chỉ xóa được khi
+                            chưa có đội và trận đấu nào; giải phải còn ít nhất 1 hạng mục. Không thể hoàn tác.
+                          </p>
+                          {categoryDeleteError && (
+                            <p className="text-xs font-semibold text-rose-300 flex items-start gap-1.5">
+                              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                              <span>{categoryDeleteError}</span>
+                            </p>
+                          )}
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              onClick={() => void confirmDeleteCategory()}
+                              disabled={categorySaving}
+                              data-testid="category-delete-confirm-btn"
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-black transition cursor-pointer disabled:opacity-50"
+                            >
+                              {categorySaving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                              Xác nhận xóa
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => { setCategoryDeleteConfirm(null); setCategoryDeleteError(null); }}
+                              disabled={categorySaving}
+                              className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-bold transition cursor-pointer disabled:opacity-50"
+                            >
+                              Hủy
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {categoryFormOpen && (
+                        <form
+                          onSubmit={handleSaveCategory}
+                          noValidate
+                          className="rounded-xl border border-slate-700 bg-slate-950/70 p-4 space-y-3"
+                          data-testid="category-form"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <h4 className="text-sm font-extrabold text-white">
+                              {editingCategory ? `Sửa hạng mục: ${editingCategory.name}` : 'Thêm hạng mục mới'}
+                            </h4>
+                            <button
+                              type="button"
+                              onClick={() => { setCategoryFormOpen(false); setEditingCategory(null); setCategoryFormError(null); }}
+                              className="p-1 rounded-md text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+                              aria-label="Đóng form hạng mục"
+                            >
+                              <X className="w-4 h-4" />
+                            </button>
+                          </div>
+                          {categoryFormError && (
+                            <p className="text-xs font-semibold text-rose-400 flex items-start gap-1.5" data-testid="category-form-error">
+                              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                              <span>{categoryFormError}</span>
+                            </p>
+                          )}
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                            <div>
+                              <label className="text-[11px] font-bold text-slate-400 block mb-1">Tên hạng mục</label>
+                              <input
+                                type="text"
+                                value={categoryForm.name}
+                                onChange={(e) => { setCategoryForm((prev) => ({ ...prev, name: e.target.value })); setCategoryFormError(null); }}
+                                placeholder={defaultCategoryName(categoryForm.matchType, categoryForm.pairGender, categoryForm.level.trim())}
+                                data-testid="category-form-name"
+                                className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-emerald-500"
+                              />
+                            </div>
+                            <div>
+                              <label className="text-[11px] font-bold text-slate-400 block mb-1">Thể thức</label>
+                              <select
+                                value={categoryForm.matchType}
+                                onChange={(e) => {
+                                  const value = e.target.value as CategoryFormState['matchType'];
+                                  setCategoryForm((prev) => ({
+                                    ...prev,
+                                    matchType: value,
+                                    pairGender: value === 'singles' && prev.pairGender === 'mixed' ? '' : prev.pairGender,
+                                  }));
+                                  setCategoryFormError(null);
+                                }}
+                                className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-emerald-500"
+                              >
+                                <option value="doubles">2-2 (Đôi)</option>
+                                <option value="singles">1-1 (Đơn)</option>
+                              </select>
+                            </div>
+                            <div>
+                              <label className="text-[11px] font-bold text-slate-400 block mb-1">Loại hạng mục</label>
+                              <select
+                                value={categoryForm.pairGender}
+                                onChange={(e) => {
+                                  setCategoryForm((prev) => ({ ...prev, pairGender: e.target.value as CategoryFormState['pairGender'] }));
+                                  setCategoryFormError(null);
+                                }}
+                                className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-emerald-500"
+                              >
+                                {categoryTypeOptions(categoryForm.matchType).map((opt) => (
+                                  <option key={opt.value || 'none'} value={opt.value}>
+                                    {opt.label}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                            <div>
+                              <label className="text-[11px] font-bold text-slate-400 block mb-1">Hạng / Trình Độ</label>
+                              <input
+                                type="text"
+                                value={categoryForm.level}
+                                onChange={(e) => { setCategoryForm((prev) => ({ ...prev, level: e.target.value })); setCategoryFormError(null); }}
+                                placeholder="VD: A, B, Hạng 2"
+                                className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-emerald-500"
+                              />
+                            </div>
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+                            <div>
+                              <label className="text-[11px] font-bold text-slate-400 block mb-1">Thể thức thi đấu</label>
+                              <select
+                                value={categoryForm.format}
+                                onChange={(e) => {
+                                  setCategoryForm((prev) => ({ ...prev, format: e.target.value as CategoryFormState['format'] }));
+                                  setCategoryFormError(null);
+                                }}
+                                className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-emerald-500"
+                              >
+                                <option value="group_stage_knockout">Chia bảng + Loại trực tiếp</option>
+                                <option value="round_robin">Vòng tròn tính điểm</option>
+                                <option value="knockout">Loại trực tiếp (Knockout)</option>
+                              </select>
+                            </div>
+                            {categoryForm.format !== 'knockout' && (
+                              <div>
+                                <label className="text-[11px] font-bold text-slate-400 block mb-1">Số bảng đấu</label>
+                                <select
+                                  value={categoryForm.groupCount}
+                                  onChange={(e) => { setCategoryForm((prev) => ({ ...prev, groupCount: Number(e.target.value) })); setCategoryFormError(null); }}
+                                  className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-emerald-500"
+                                >
+                                  {tournamentGroupOptions.map((count) => (
+                                    <option key={count} value={count}>{count} Bảng</option>
+                                  ))}
+                                </select>
+                              </div>
+                            )}
+                            {categoryForm.format !== 'round_robin' && (
+                              <label className="flex items-center gap-2 text-[11px] font-semibold text-slate-300 pb-1.5 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={categoryForm.hasThirdPlaceMatch}
+                                  onChange={(e) => setCategoryForm((prev) => ({ ...prev, hasThirdPlaceMatch: e.target.checked }))}
+                                  className="w-3.5 h-3.5 accent-emerald-500 cursor-pointer"
+                                />
+                                Có trận tranh hạng Ba
+                              </label>
+                            )}
+                          </div>
+                          <div className="flex items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => { setCategoryFormOpen(false); setEditingCategory(null); setCategoryFormError(null); }}
+                              className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold cursor-pointer"
+                            >
+                              Hủy
+                            </button>
+                            <button
+                              type="submit"
+                              disabled={categorySaving}
+                              data-testid="category-form-submit"
+                              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition cursor-pointer disabled:opacity-50"
+                            >
+                              {categorySaving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                              {editingCategory ? 'Lưu hạng mục' : 'Tạo hạng mục'}
+                            </button>
+                          </div>
+                        </form>
+                      )}
+
+                      <div className="space-y-2">
+                        {tournamentCategories.map((cat) => {
+                          const catGroups = (activeTourneyDetail?.groups || []).filter(
+                            (g) => g.categoryId === cat.id || (g.categoryId == null && cat.id === firstCategoryId && tournamentCategories.length <= 1)
+                          );
+                          const catTeams = (activeTourneyDetail?.teams || []).filter(
+                            (t) => t.categoryId === cat.id || (t.categoryId == null && cat.id === firstCategoryId && tournamentCategories.length <= 1)
+                          );
+                          const catMatches = (activeTourneyDetail?.matches || []).filter(
+                            (m) => m.categoryId === cat.id || (m.categoryId == null && cat.id === firstCategoryId && tournamentCategories.length <= 1)
+                          );
+                          return (
+                            <div
+                              key={cat.id}
+                              data-testid={`category-row-${cat.id}`}
+                              className="rounded-xl border border-slate-800 bg-slate-950/60 px-3.5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                            >
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="text-sm font-bold text-white break-words">{cat.name}</span>
+                                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300 font-bold">
+                                    {categoryMetaLabel(cat)}
+                                  </span>
+                                  {cat.hasThirdPlaceMatch && cat.format !== 'round_robin' && (
+                                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-300 font-bold">
+                                      Có tranh hạng ba
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[11px] text-slate-400 mt-1">
+                                  {catTeams.length} đội · {catGroups.length} bảng · {catMatches.length} trận
+                                  {cat.championTeam && cat.championTeam !== 'Chờ xác định' ? ` · Vô địch: ${cat.championTeam}` : ''}
+                                </div>
+                              </div>
+                              {isClubAdmin && !isTournamentCompleted && (
+                                <div className="flex items-center gap-2 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => openEditCategoryForm(cat)}
+                                    data-testid={`category-edit-${cat.id}`}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-bold text-slate-200 cursor-pointer"
+                                  >
+                                    <Edit3 className="w-3 h-3" />
+                                    Sửa
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => { setCategoryDeleteError(null); setCategoryDeleteConfirm(cat); }}
+                                    disabled={tournamentCategories.length <= 1}
+                                    title={tournamentCategories.length <= 1 ? 'Giải phải còn ít nhất 1 hạng mục.' : undefined}
+                                    data-testid={`category-delete-${cat.id}`}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/40 text-[11px] font-bold text-rose-400 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                    Xóa
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {isClubAdmin && selectedTourneyId && (
                     <TournamentRefereePanel
                       tournamentId={selectedTourneyId}
                       onRefereesChanged={() => {
@@ -2836,85 +4734,6 @@ export const TournamentsView: React.FC = () => {
                     />
                   )}
                 </>
-              ) : (
-                <div className="bg-slate-900/90 rounded-2xl border border-slate-800 p-5 sm:p-6 space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <h3 className="text-lg font-extrabold text-white flex items-center gap-2">
-                      <Trophy className="w-5 h-5 text-amber-400" />
-                      Thông Tin Giải Đấu
-                    </h3>
-                    {isClubAdmin && (
-                      <div className="flex flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={openEditTournament}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white transition cursor-pointer"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                          Sửa Thông Tin
-                        </button>
-                        <button
-                          type="button"
-                          onClick={openCreateTournamentForm}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-emerald-400 transition cursor-pointer"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                          Tạo Giải Mới
-                        </button>
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
-                    {[
-                      ['Bộ môn', activeTourneyDetail.tournament.sport || 'Cầu lông'],
-                      ['Thể thức', formatLabel],
-                      ['Hình thức', activeTourneyDetail.tournament.matchType === 'doubles' ? 'Đôi (2-2)' : 'Đơn (1-1)'],
-                      ['Số bảng đấu', `${activeTourneyDetail.groups.length} bảng`],
-                      [
-                        'Sân thi đấu',
-                        tournamentCourts.length > 0
-                          ? `${tournamentCourts.length} sân — ${tournamentCourts.map((court) => court.name).join(', ')}`
-                          : 'Chưa cấu hình',
-                      ],
-                      [
-                        'Thời gian',
-                        activeTourneyDetail.tournament.startDate
-                          ? `${formatDateVn(activeTourneyDetail.tournament.startDate)}${activeTourneyDetail.tournament.endDate ? ` → ${formatDateVn(activeTourneyDetail.tournament.endDate)}` : ''}`
-                          : 'Chưa cập nhật',
-                      ],
-                      ...(activeTourneyDetail.tournament.prizePool?.trim()
-                        ? [['Cơ cấu thưởng', activeTourneyDetail.tournament.prizePool]]
-                        : []),
-                    ].map(([label, value]) => (
-                      <div key={label} className="rounded-xl bg-slate-950/70 border border-slate-800 px-3.5 py-2.5">
-                        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">{label}</div>
-                        <div className="mt-1 font-semibold text-slate-100 break-words">{value}</div>
-                      </div>
-                    ))}
-                  </div>
-
-                  {(activeTourneyDetail.tournament.description?.trim() || activeTourneyDetail.tournament.rulesNote?.trim()) && (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                      {activeTourneyDetail.tournament.description?.trim() && (
-                        <div className="rounded-xl bg-slate-950/70 border border-slate-800 px-3.5 py-2.5">
-                          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Mô tả</div>
-                          <div className="mt-1 text-slate-300 whitespace-pre-wrap">
-                            {activeTourneyDetail.tournament.description}
-                          </div>
-                        </div>
-                      )}
-                      {activeTourneyDetail.tournament.rulesNote?.trim() && (
-                        <div className="rounded-xl bg-slate-950/70 border border-slate-800 px-3.5 py-2.5">
-                          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Quy định / Ghi chú</div>
-                          <div className="mt-1 text-slate-300 whitespace-pre-wrap">
-                            {activeTourneyDetail.tournament.rulesNote}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
               )}
             </div>
           )}
@@ -2948,6 +4767,28 @@ export const TournamentsView: React.FC = () => {
                     </p>
                   )}
 
+                  {tournamentCategories.length > 0 && (
+                    <div>
+                      <label className="text-xs font-bold text-slate-400 block mb-1">Hạng Mục Thi Đấu *</label>
+                      <select
+                        value={teamFormCategory ? String(teamFormCategory.id) : ''}
+                        onChange={(e) => {
+                          setTeamCategoryId(e.target.value);
+                          setTeamGroupId('');
+                          setTeamFormError(null);
+                        }}
+                        data-testid="team-form-category"
+                        className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
+                      >
+                        {tournamentCategories.map((cat) => (
+                          <option key={cat.id} value={cat.id}>
+                            {cat.name} · {categoryMetaLabel(cat)}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label className="text-xs font-bold text-slate-400 block mb-1">Tên Đội / Cặp Đấu *</label>
@@ -2961,7 +4802,7 @@ export const TournamentsView: React.FC = () => {
                     </div>
                     <div>
                       <label className="text-xs font-bold text-slate-400 block mb-1">
-                        Phân Bảng Đấu{activeTourneyDetail.groups.length > 0 ? ' *' : ''}
+                        Phân Bảng Đấu{teamFormGroups.length > 0 ? ' *' : ''}
                       </label>
                       <select
                         value={teamGroupId}
@@ -2969,7 +4810,7 @@ export const TournamentsView: React.FC = () => {
                         className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
                       >
                         <option value="">-- Chưa xếp bảng --</option>
-                        {activeTourneyDetail.groups.map((g) => (
+                        {teamFormGroups.map((g) => (
                           <option key={g.id} value={g.id}>{g.name}</option>
                         ))}
                       </select>
@@ -3000,7 +4841,7 @@ export const TournamentsView: React.FC = () => {
                         />
                       )}
                     </div>
-                    {activeTourneyDetail.tournament.matchType === 'doubles' && (
+                    {teamFormMatchesDoubles && (
                       <div>
                         <label className="text-xs font-bold text-slate-400 block mb-1">Thành Viên 2</label>
                         <select
@@ -3062,7 +4903,7 @@ export const TournamentsView: React.FC = () => {
                         <option value="male">Nam</option>
                         <option value="female">Nữ</option>
                         <option value="other">Khác</option>
-                        <option value="mixed">Hỗn hợp (Nam + Nữ)</option>
+                        <option value="mixed">Đôi nam nữ</option>
                       </select>
                     </div>
                   </div>
@@ -3107,7 +4948,7 @@ export const TournamentsView: React.FC = () => {
                       Nhập Danh Sách VĐV Hàng Loạt
                     </h3>
                     <span className="text-xs text-slate-400">
-                      Ghép cặp cân bằng theo trình độ &amp; giới tính · Chia bảng tự động có xem trước
+                      2 chế độ: Tự động chia bảng · Đã có sẵn bảng đấu · Có xem trước
                     </span>
                   </div>
 
@@ -3118,6 +4959,76 @@ export const TournamentsView: React.FC = () => {
                     </p>
                   ) : (
                     <>
+                      <div className="flex flex-wrap items-center gap-3">
+                        <button
+                          type="button"
+                          onClick={handleDownloadImportTemplate}
+                          disabled={downloadingTemplate || savingImport || previewingImport}
+                          data-testid="download-import-template"
+                          className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 border border-slate-600 text-xs font-bold text-emerald-400 transition cursor-pointer"
+                        >
+                          {downloadingTemplate ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <Download className="w-4 h-4" />
+                          )}
+                          {downloadingTemplate ? 'Đang tải file mẫu...' : 'Tải File Mẫu Chuẩn (.xlsx)'}
+                        </button>
+                        <span className="text-[11px] text-slate-500">
+                          File mẫu gồm cột Tên VĐV, Trình độ, Giới tính, SĐT, Bảng và sheet hướng dẫn.
+                        </span>
+                      </div>
+
+                      <div className="space-y-2">
+                        <label className="text-xs font-bold text-slate-400 block">Chế độ nhập danh sách</label>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setImportMode('auto');
+                              setImportPreview(null);
+                              setImportError(null);
+                            }}
+                            disabled={savingImport || previewingImport}
+                            data-testid="import-mode-auto"
+                            className={`text-left rounded-xl border px-3.5 py-2.5 transition cursor-pointer disabled:opacity-50 ${
+                              importMode === 'auto'
+                                ? 'border-emerald-500 bg-emerald-500/10'
+                                : 'border-slate-700 bg-slate-950/40 hover:bg-slate-800/60'
+                            }`}
+                          >
+                            <span className="block text-xs font-extrabold text-slate-100">
+                              1. Tự động chia bảng
+                            </span>
+                            <span className="block text-[11px] text-slate-400 mt-0.5">
+                              Ghép cặp cân bằng theo trình độ &amp; giới tính rồi chia đều vào số bảng chọn bên dưới.
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setImportMode('existing');
+                              setImportPreview(null);
+                              setImportError(null);
+                            }}
+                            disabled={savingImport || previewingImport}
+                            data-testid="import-mode-existing"
+                            className={`text-left rounded-xl border px-3.5 py-2.5 transition cursor-pointer disabled:opacity-50 ${
+                              importMode === 'existing'
+                                ? 'border-emerald-500 bg-emerald-500/10'
+                                : 'border-slate-700 bg-slate-950/40 hover:bg-slate-800/60'
+                            }`}
+                          >
+                            <span className="block text-xs font-extrabold text-slate-100">
+                              2. Đã có sẵn bảng đấu
+                            </span>
+                            <span className="block text-[11px] text-slate-400 mt-0.5">
+                              Dùng cột Bảng trong file/danh sách (A, B hoặc Bảng A, Bảng B...). Hệ thống ghép cặp trong từng bảng và giữ đúng bảng đã định.
+                            </span>
+                          </button>
+                        </div>
+                      </div>
+
                       <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
                         <div>
                           <label className="text-xs font-bold text-slate-400 block mb-1">Tải file Excel / CSV</label>
@@ -3133,29 +5044,41 @@ export const TournamentsView: React.FC = () => {
                             />
                           </label>
                         </div>
-                        <div>
-                          <label className="text-xs font-bold text-slate-400 block mb-1">Số Bảng Muốn Chia</label>
-                          <select
-                            value={importGroupCount}
-                            onChange={(e) => {
-                              setImportGroupCount(Number(e.target.value));
-                              setImportPreview(null);
-                              setImportError(null);
-                            }}
-                            disabled={savingImport || previewingImport}
-                            className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
-                          >
-                            {tournamentGroupOptions.map((count) => (
-                              <option key={count} value={count}>
-                                {count} Bảng
-                              </option>
-                            ))}
-                          </select>
-                          <p className="text-[11px] text-slate-500 mt-1">
-                            Tối đa {publicConfig.maxTournamentGroups} bảng theo cấu hình hệ thống
-                            (VARENA_MAX_TOURNAMENT_GROUPS).
-                          </p>
-                        </div>
+                        {importMode === 'auto' ? (
+                          <div>
+                            <label className="text-xs font-bold text-slate-400 block mb-1">Số Bảng Muốn Chia</label>
+                            <select
+                              value={importGroupCount}
+                              onChange={(e) => {
+                                setImportGroupCount(Number(e.target.value));
+                                setImportPreview(null);
+                                setImportError(null);
+                              }}
+                              disabled={savingImport || previewingImport}
+                              className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
+                            >
+                              {tournamentGroupOptions.map((count) => (
+                                <option key={count} value={count}>
+                                  {count} Bảng
+                                </option>
+                              ))}
+                            </select>
+                            <p className="text-[11px] text-slate-500 mt-1">
+                              Tối đa {publicConfig.maxTournamentGroups} bảng theo cấu hình hệ thống
+                              (VARENA_MAX_TOURNAMENT_GROUPS).
+                            </p>
+                          </div>
+                        ) : (
+                          <div>
+                            <label className="text-xs font-bold text-slate-400 block mb-1">Bảng Đấu Theo Danh Sách</label>
+                            <div className="rounded-lg border border-slate-700 bg-slate-950/50 px-3 py-2 text-[11px] text-slate-400 leading-relaxed">
+                              {activeTourneyDetail && activeTourneyDetail.groups.length > 0
+                                ? `Giải hiện có: ${activeTourneyDetail.groups.map((group) => group.name).join(', ')}.`
+                                : 'Số bảng sẽ lấy theo cột Bảng trong danh sách.'}
+                              {' '}Tối đa {publicConfig.maxTournamentGroups} bảng.
+                            </div>
+                          </div>
+                        )}
                         <div className="flex items-end">
                           <button
                             type="button"
@@ -3168,7 +5091,11 @@ export const TournamentsView: React.FC = () => {
                             ) : (
                               <Shuffle className="w-4 h-4" />
                             )}
-                            {previewingImport ? 'Đang phân tích...' : 'Xem Trước Ghép Cặp & Chia Bảng'}
+                            {previewingImport
+                              ? 'Đang phân tích...'
+                              : importMode === 'existing'
+                                ? 'Xem Trước Ghép Cặp Theo Bảng'
+                                : 'Xem Trước Ghép Cặp & Chia Bảng'}
                           </button>
                         </div>
                       </div>
@@ -3187,11 +5114,12 @@ export const TournamentsView: React.FC = () => {
                             setImportPreview(null);
                             setImportError(null);
                           }}
-                          placeholder={'Tên VĐV,Trình độ,Giới tính,SĐT\nNguyễn Văn A,A,Nam,0900000000\nTrần Thị B,C,Nữ'}
+                          placeholder={'Tên VĐV,Trình độ,Giới tính,SĐT,Bảng\nNguyễn Văn A,A,Nam,0900000000,A\nTrần Thị B,C,Nữ,,B'}
                           className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono text-white focus:outline-none focus:border-emerald-500 disabled:opacity-60"
                         />
                         <p className="text-[11px] text-slate-500 mt-1">
                           Cột bắt buộc: Tên VĐV, Trình độ (A/B/C/D), Giới tính (Nam/Nữ/Khác). Cột SĐT tùy chọn.
+                          Cột Bảng bắt buộc ở chế độ “Đã có sẵn bảng đấu”, có thể để trống ở chế độ tự động.
                           {importBase64 && importFileName
                             ? ` Đang dùng file Excel: ${importFileName}.`
                             : ''}
@@ -3369,16 +5297,21 @@ export const TournamentsView: React.FC = () => {
               )}
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {activeTourneyDetail.groups.map((group) => {
-                  const groupTeams = activeTourneyDetail.teams.filter((t) => t.groupId === group.id);
+                {scopedGroups.map((group) => {
+                  const groupTeams = scopedTeams.filter((t) => t.groupId === group.id);
                   return (
                     <div key={group.id} className="bg-slate-900/90 rounded-2xl border border-slate-800 overflow-hidden">
-                      <div className="bg-slate-800/80 px-4 py-2.5 border-b border-slate-700/80 flex items-center justify-between">
-                        <span className="font-extrabold text-white text-sm flex items-center gap-2">
-                          <span className="w-2 h-2 rounded-full bg-emerald-400" />
-                          {group.name}
+                      <div className="bg-slate-800/80 px-4 py-2.5 border-b border-slate-700/80 flex items-center justify-between gap-2">
+                        <span className="font-extrabold text-white text-sm flex items-center gap-2 min-w-0">
+                          <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
+                          <span className="truncate">{group.name}</span>
+                          {tournamentCategories.length > 1 && (
+                            <span className="shrink-0 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-bold">
+                              {categoryNameFor(group.categoryId)}
+                            </span>
+                          )}
                         </span>
-                        <span className="text-xs text-slate-400">{groupTeams.length} đội</span>
+                        <span className="text-xs text-slate-400 shrink-0">{groupTeams.length} đội</span>
                       </div>
                       {groupTeams.length === 0 ? (
                         <div className="px-4 py-5 text-center text-xs text-slate-500">Chưa có đội trong bảng này.</div>
@@ -3400,8 +5333,34 @@ export const TournamentsView: React.FC = () => {
                                     <span className="shrink-0 text-[10px] text-slate-400">{teamMetaLabel(team)}</span>
                                   )}
                                 </span>
-                                <span className="text-slate-500 shrink-0 truncate max-w-[45%] text-right">
-                                  {[player1, player2].filter(Boolean).join(' & ') || '—'}
+                                <span className="flex items-center gap-2 shrink-0 max-w-[55%]">
+                                  <span className="text-slate-500 truncate text-right">
+                                    {[player1, player2].filter(Boolean).join(' & ') || '—'}
+                                  </span>
+                                  {isClubAdmin && !isTournamentCompleted && (
+                                    <span className="flex items-center gap-1 shrink-0">
+                                      <button
+                                        type="button"
+                                        onClick={() => openEditTeamModal(team)}
+                                        disabled={savingAction !== null}
+                                        data-testid={`team-edit-${team.id}`}
+                                        title="Sửa đội / cặp đấu"
+                                        className="p-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-emerald-400 disabled:opacity-50 cursor-pointer"
+                                      >
+                                        <Edit3 className="w-3 h-3" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => openDeleteTeamConfirm(team)}
+                                        disabled={savingAction !== null}
+                                        data-testid={`team-delete-${team.id}`}
+                                        title="Xóa đội / cặp đấu"
+                                        className="p-1 rounded-md bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/40 text-rose-400 disabled:opacity-50 cursor-pointer"
+                                      >
+                                        <Trash2 className="w-3 h-3" />
+                                      </button>
+                                    </span>
+                                  )}
                                 </span>
                               </li>
                             );
@@ -3412,7 +5371,7 @@ export const TournamentsView: React.FC = () => {
                   );
                 })}
 
-                {activeTourneyDetail.teams.filter((t) => !t.groupId).length > 0 && (
+                {scopedTeams.filter((t) => !t.groupId).length > 0 && (
                   <div className="bg-slate-900/90 rounded-2xl border border-slate-800 overflow-hidden">
                     <div className="bg-slate-800/80 px-4 py-2.5 border-b border-slate-700/80 flex items-center justify-between">
                       <span className="font-extrabold text-white text-sm flex items-center gap-2">
@@ -3420,20 +5379,51 @@ export const TournamentsView: React.FC = () => {
                         Chưa phân bảng
                       </span>
                       <span className="text-xs text-slate-400">
-                        {activeTourneyDetail.teams.filter((t) => !t.groupId).length} đội
+                        {scopedTeams.filter((t) => !t.groupId).length} đội
                       </span>
                     </div>
                     <ul className="divide-y divide-slate-800/80">
-                      {activeTourneyDetail.teams.filter((t) => !t.groupId).map((team) => (
-                        <li key={team.id} className="px-4 py-2.5 text-xs font-semibold text-slate-100 flex items-center gap-1.5">
-                          <span className="truncate">{team.name}</span>
-                          {team.isPending && (
-                            <span className="shrink-0 px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[10px] font-bold">
-                              Chờ bổ sung
+                      {scopedTeams.filter((t) => !t.groupId).map((team) => (
+                        <li key={team.id} className="px-4 py-2.5 text-xs font-semibold text-slate-100 flex items-center justify-between gap-2">
+                          <span className="min-w-0 flex items-center gap-1.5">
+                            <span className="truncate">{team.name}</span>
+                            {tournamentCategories.length > 1 && (
+                              <span className="shrink-0 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-bold">
+                                {categoryNameFor(team.categoryId)}
+                              </span>
+                            )}
+                            {team.isPending && (
+                              <span className="shrink-0 px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[10px] font-bold">
+                                Chờ bổ sung
+                              </span>
+                            )}
+                            {teamMetaLabel(team) && (
+                              <span className="shrink-0 text-[10px] text-slate-400 font-normal">{teamMetaLabel(team)}</span>
+                            )}
+                          </span>
+                          {isClubAdmin && !isTournamentCompleted && (
+                            <span className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => openEditTeamModal(team)}
+                                disabled={savingAction !== null}
+                                data-testid={`team-edit-${team.id}`}
+                                title="Sửa đội / cặp đấu"
+                                className="p-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-emerald-400 disabled:opacity-50 cursor-pointer"
+                              >
+                                <Edit3 className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openDeleteTeamConfirm(team)}
+                                disabled={savingAction !== null}
+                                data-testid={`team-delete-${team.id}`}
+                                title="Xóa đội / cặp đấu"
+                                className="p-1 rounded-md bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/40 text-rose-400 disabled:opacity-50 cursor-pointer"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
                             </span>
-                          )}
-                          {teamMetaLabel(team) && (
-                            <span className="shrink-0 text-[10px] text-slate-400 font-normal">{teamMetaLabel(team)}</span>
                           )}
                         </li>
                       ))}
@@ -3480,6 +5470,7 @@ export const TournamentsView: React.FC = () => {
               onClearLiveError={clearLiveErrorForMatch}
               onConfigureCourts={openEditTournament}
               onGoToSchedule={() => setActiveTab('schedule')}
+              categoryNameFor={tournamentCategories.length > 1 ? categoryNameFor : undefined}
             />
           )}
 
@@ -3515,16 +5506,19 @@ export const TournamentsView: React.FC = () => {
                         Tự xếp trận theo thể thức, số đội và số bảng: vòng bảng đá vòng tròn, đồng thời tạo sẵn sơ đồ loại trực tiếp đến trận chung kết (đội được điền tự động hoặc xếp tay tùy thiết lập giải).
                       </p>
                       <p className="text-[11px] text-slate-500">
+                        {activeCategory
+                          ? `Hạng mục đang chọn: ${activeCategory.name} · ${categoryMetaLabel(activeCategory)}. `
+                          : `Đang xếp cho tất cả ${tournamentCategories.length} hạng mục. `}
                         Có {eligibleTeams.length} đội hợp lệ để xếp lịch.
                         {pendingTeams.length > 0
                           ? ` ${pendingTeams.length} đội chờ bổ sung sẽ không được xếp lịch.`
                           : ''}
-                        {activeTourneyDetail.tournament.format === 'group_stage_knockout' &&
-                        activeTourneyDetail.groups.length > 0
+                        {scheduleTrackFormat === 'group_stage_knockout' &&
+                        scopedGroups.length > 0
                           ? ` Vòng loại trực tiếp kế tiếp: ${nextKnockoutLabel}.`
                           : ''}
-                        {activeTourneyDetail.tournament.format === 'group_stage_knockout'
-                          ? activeTourneyDetail.tournament.autoAdvanceKnockout === false
+                        {scheduleTrackFormat === 'group_stage_knockout'
+                          ? scheduleAutoAdvance === false
                             ? ' Tự động xếp vòng sau: Tắt (xếp cặp thủ công).'
                             : ' Tự động xếp vòng sau: Bật (Nhất bảng gặp Nhì bảng).'
                           : ''}
@@ -3570,158 +5564,224 @@ export const TournamentsView: React.FC = () => {
           )}
 
           {activeTab === 'standings' && (
-            <>
-          {/* Visual Knockout Bracket & Stage Progress */}
-          <KnockoutBracket
-            tournament={activeTourneyDetail.tournament}
-            groups={activeTourneyDetail.groups}
-            teams={activeTourneyDetail.teams}
-            matches={activeTourneyDetail.matches}
-            isClubAdmin={isClubAdmin}
-            onRecordMatch={openRecordMatchModal}
-            onCreateMatch={openCreateBracketMatchModal}
-          />
+            <div className="space-y-8" data-testid="tournament-standings">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                <h3 className="text-xl font-extrabold text-white flex items-center gap-2">
+                  <Users className="w-5 h-5 text-emerald-400" />
+                  Bảng Xếp Hạng Các Bảng Đấu (Group Stage Standings)
+                </h3>
+                <span className="inline-flex items-center gap-1.5 self-start sm:self-auto px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-[11px] font-semibold text-slate-300">
+                  <Trophy className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  Thắng 3 điểm — Thua 1 điểm — Chỉ tính trận vòng bảng · Xếp theo Điểm → Hiệu số → Số trận thắng
+                </span>
+              </div>
 
-          {/* Group Stages & Standings Tables */}
-          <div className="space-y-6">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-              <h3 className="text-xl font-extrabold text-white flex items-center gap-2">
-                <Users className="w-5 h-5 text-emerald-400" />
-                Bảng Xếp Hạng Các Bảng Đấu (Group Stage Standings)
-              </h3>
-              <span className="inline-flex items-center gap-1.5 self-start sm:self-auto px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-[11px] font-semibold text-slate-300">
-                <Trophy className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                Thắng 3 điểm — Thua 1 điểm — Chỉ tính trận vòng bảng · Xếp theo Điểm → Hiệu số → Số trận thắng
-              </span>
-            </div>
+              {standingsCategories.length === 0 && (
+                <div className="text-xs text-slate-500">Giải chưa có hạng mục thi đấu.</div>
+              )}
 
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              {activeTourneyDetail.groups.map((group) => {
-                const groupTeams = activeTourneyDetail.teams
-                  .filter(t => t.groupId === group.id)
-                  .slice()
-                  .sort((a, b) =>
-                    (b.points - a.points) ||
-                    ((b.pointDifference ?? 0) - (a.pointDifference ?? 0)) ||
-                    (b.matchesWon - a.matchesWon) ||
-                    (a.id - b.id)
-                  );
-                const groupMatches = activeTourneyDetail.matches.filter(
-                  (m) => m.stage === 'group' && m.groupId === group.id
+              {standingsCategories.map((cat) => {
+                const catGroups = activeTourneyDetail.groups.filter(
+                  (g) =>
+                    g.categoryId === cat.id ||
+                    (g.categoryId == null && cat.id === firstCategoryId)
                 );
-                const groupStageComplete =
-                  groupMatches.length > 0 && groupMatches.every((m) => m.status === 'completed');
-                const showAdvancing =
-                  activeTourneyDetail.tournament.format === 'group_stage_knockout' &&
-                  groupStageComplete &&
-                  groupTeams.length >= 2;
-                const advancingLabel =
-                  activeTourneyDetail.groups.length >= 4
-                    ? 'Vào Tứ Kết'
-                    : activeTourneyDetail.groups.length === 2
-                      ? 'Vào Bán Kết'
-                      : 'Vào Chung Kết';
-
+                const catTeams = activeTourneyDetail.teams.filter(
+                  (t) =>
+                    t.categoryId === cat.id ||
+                    (t.categoryId == null && cat.id === firstCategoryId)
+                );
+                const catMatches = activeTourneyDetail.matches.filter(
+                  (m) =>
+                    m.categoryId === cat.id ||
+                    (m.categoryId == null && cat.id === firstCategoryId)
+                );
+                const catTournament: Tournament = {
+                  ...activeTourneyDetail.tournament,
+                  format: cat.format,
+                  matchType: cat.matchType,
+                  championTeam: cat.championTeam,
+                  runnerUpTeam: cat.runnerUpTeam,
+                  thirdPlaceTeam: cat.thirdPlaceTeam,
+                  hasThirdPlaceMatch: cat.hasThirdPlaceMatch,
+                  categories: [cat],
+                };
                 return (
-                  <div key={group.id} className="bg-slate-900/90 rounded-2xl border border-slate-800 overflow-hidden shadow-xl">
-                    <div className="bg-slate-800/80 px-5 py-3 border-b border-slate-700/80 flex items-center justify-between">
-                      <span className="font-extrabold text-white text-base flex items-center gap-2">
-                        <span className="w-2.5 h-2.5 rounded-full bg-emerald-400"></span>
-                        {group.name}
+                  <div
+                    key={cat.id}
+                    className="space-y-5"
+                    data-testid={`standings-category-${cat.id}`}
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-base font-extrabold text-white">{cat.name}</span>
+                      <span className="text-[11px] font-semibold text-slate-400">
+                        {categoryMetaLabel(cat)}
                       </span>
-                      <span className="text-xs text-slate-400">
-                        {groupTeams.length} đội tham gia
+                      <span className="text-[11px] font-semibold text-slate-500">
+                        {catTeams.length} đội · {catGroups.length} bảng · {catMatches.length} trận
                       </span>
+                      {cat.championTeam && cat.championTeam !== 'Chờ xác định' && (
+                        <span className="px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-[11px] font-bold text-amber-300">
+                          🏆 Vô địch: {cat.championTeam}
+                        </span>
+                      )}
+                      {isPodiumNameSet(cat.runnerUpTeam) && (
+                        <span className="px-2 py-0.5 rounded-full bg-slate-500/15 border border-slate-500/30 text-[11px] font-bold text-slate-300">
+                          🥈 Á quân: {cat.runnerUpTeam}
+                        </span>
+                      )}
+                      {isPodiumNameSet(cat.thirdPlaceTeam) && (
+                        <span className="px-2 py-0.5 rounded-full bg-orange-500/15 border border-orange-500/30 text-[11px] font-bold text-orange-300">
+                          🥉 {cat.hasThirdPlaceMatch ? 'Hạng ba' : 'Đồng hạng ba'}: {cat.thirdPlaceTeam}
+                        </span>
+                      )}
                     </div>
 
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-left text-xs">
-                        <thead className="bg-slate-900 text-slate-400 font-bold uppercase tracking-wider text-[11px] border-b border-slate-800">
-                          <tr>
-                            <th className="py-2.5 px-2.5 text-center">Hạng</th>
-                            <th className="py-2.5 px-2.5">Cặp Đấu / Đội</th>
-                            <th className="py-2.5 px-2 text-center">Trận</th>
-                            <th className="py-2.5 px-2 text-center text-emerald-400">T</th>
-                            <th className="py-2.5 px-2 text-center text-rose-400">B</th>
-                            <th className="py-2.5 px-2 text-center text-cyan-400">Hiệu số</th>
-                            <th className="py-2.5 px-2.5 text-center text-amber-400 font-extrabold">Điểm</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-800/80">
-                          {groupTeams.length === 0 ? (
-                            <tr>
-                              <td colSpan={7} className="py-6 text-center text-slate-500">
-                                Chưa có đội nào trong bảng này.
-                              </td>
-                            </tr>
-                          ) : (
-                            groupTeams.map((team, idx) => {
-                              const diff = team.pointDifference ?? 0;
-                              const isAdvancing = showAdvancing && idx < 2;
-                              return (
-                                <tr
-                                  key={team.id}
-                                  className={`transition ${
-                                    isAdvancing ? 'bg-emerald-500/5 hover:bg-emerald-500/10' : 'hover:bg-slate-800/40'
-                                  }`}
-                                >
-                                  <td className="py-3 px-2.5 text-center font-bold">
-                                    {idx === 0 ? (
-                                      <span className="w-6 h-6 rounded-full bg-amber-500/20 text-amber-400 inline-flex items-center justify-center font-black">
-                                        1
-                                      </span>
-                                    ) : idx === 1 ? (
-                                      <span className="w-6 h-6 rounded-full bg-slate-400/20 text-slate-300 inline-flex items-center justify-center font-black">
-                                        2
-                                      </span>
-                                    ) : (
-                                      <span className="text-slate-500">{idx + 1}</span>
-                                    )}
-                                  </td>
-                                  <td className="py-3 px-2.5 font-semibold text-slate-100">
-                                    <span className="flex items-center gap-1.5 flex-wrap">
-                                      <span>{team.name}</span>
-                                      {isAdvancing && (
-                                        <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[10px] font-bold">
-                                          {advancingLabel}
-                                        </span>
-                                      )}
-                                      {team.isPending && (
-                                        <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[10px] font-bold">
-                                          Chờ bổ sung
-                                        </span>
-                                      )}
-                                      {teamMetaLabel(team) && (
-                                        <span className="text-[10px] text-slate-400 font-normal">{teamMetaLabel(team)}</span>
-                                      )}
-                                    </span>
-                                  </td>
-                                  <td className="py-3 px-2 text-center text-slate-300">{team.matchesPlayed}</td>
-                                  <td className="py-3 px-2 text-center font-bold text-emerald-400">{team.matchesWon}</td>
-                                  <td className="py-3 px-2 text-center font-bold text-rose-400">{team.matchesLost}</td>
-                                  <td
-                                    className={`py-3 px-2 text-center font-bold font-mono ${
-                                      diff > 0 ? 'text-emerald-400' : diff < 0 ? 'text-rose-400' : 'text-slate-400'
-                                    }`}
-                                  >
-                                    {diff > 0 ? `+${diff}` : diff}
-                                  </td>
-                                  <td className="py-3 px-2.5 text-center font-black text-amber-400 text-sm">
-                                    {team.points}
-                                  </td>
-                                </tr>
-                              );
-                            })
-                          )}
-                        </tbody>
-                      </table>
+                    <KnockoutBracket
+                      tournament={catTournament}
+                      groups={catGroups}
+                      teams={catTeams}
+                      matches={catMatches}
+                      isClubAdmin={isClubAdmin}
+                      onRecordMatch={openRecordMatchModal}
+                      onCreateMatch={(draft) => openCreateBracketMatchModal(draft, cat.id)}
+                    />
+
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                      {catGroups.map((group) => {
+                        const groupTeams = catTeams
+                          .filter((t) => t.groupId === group.id)
+                          .slice()
+                          .sort(
+                            (a, b) =>
+                              (b.points - a.points) ||
+                              ((b.pointDifference ?? 0) - (a.pointDifference ?? 0)) ||
+                              (b.matchesWon - a.matchesWon) ||
+                              (a.id - b.id)
+                          );
+                        const groupMatches = catMatches.filter(
+                          (m) => m.stage === 'group' && m.groupId === group.id
+                        );
+                        const groupStageComplete =
+                          groupMatches.length > 0 && groupMatches.every((m) => m.status === 'completed');
+                        const showAdvancing =
+                          cat.format === 'group_stage_knockout' &&
+                          groupStageComplete &&
+                          groupTeams.length >= 2;
+                        const advancingLabel =
+                          catGroups.length >= 4
+                            ? 'Vào Tứ Kết'
+                            : catGroups.length === 2
+                              ? 'Vào Bán Kết'
+                              : 'Vào Chung Kết';
+
+                        return (
+                          <div key={group.id} className="bg-slate-900/90 rounded-2xl border border-slate-800 overflow-hidden shadow-xl">
+                            <div className="bg-slate-800/80 px-5 py-3 border-b border-slate-700/80 flex items-center justify-between">
+                              <span className="font-extrabold text-white text-base flex items-center gap-2">
+                                <span className="w-2.5 h-2.5 rounded-full bg-emerald-400"></span>
+                                {group.name}
+                              </span>
+                              <span className="text-xs text-slate-400">
+                                {groupTeams.length} đội tham gia
+                              </span>
+                            </div>
+
+                            <div className="overflow-x-auto">
+                              <table className="w-full text-left text-xs">
+                                <thead className="bg-slate-900 text-slate-400 font-bold uppercase tracking-wider text-[11px] border-b border-slate-800">
+                                  <tr>
+                                    <th className="py-2.5 px-2.5 text-center">Hạng</th>
+                                    <th className="py-2.5 px-2.5">Cặp Đấu / Đội</th>
+                                    <th className="py-2.5 px-2 text-center">Trận</th>
+                                    <th className="py-2.5 px-2 text-center text-emerald-400">T</th>
+                                    <th className="py-2.5 px-2 text-center text-rose-400">B</th>
+                                    <th className="py-2.5 px-2 text-center text-cyan-400">Hiệu số</th>
+                                    <th className="py-2.5 px-2.5 text-center text-amber-400 font-extrabold">Điểm</th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-800/80">
+                                  {groupTeams.length === 0 ? (
+                                    <tr>
+                                      <td colSpan={7} className="py-6 text-center text-slate-500">
+                                        Chưa có đội nào trong bảng này.
+                                      </td>
+                                    </tr>
+                                  ) : (
+                                    groupTeams.map((team, idx) => {
+                                      const diff = team.pointDifference ?? 0;
+                                      const isAdvancing = showAdvancing && idx < 2;
+                                      return (
+                                        <tr
+                                          key={team.id}
+                                          className={`transition ${
+                                            isAdvancing ? 'bg-emerald-500/5 hover:bg-emerald-500/10' : 'hover:bg-slate-800/40'
+                                          }`}
+                                        >
+                                          <td className="py-3 px-2.5 text-center font-bold">
+                                            {idx === 0 ? (
+                                              <span className="w-6 h-6 rounded-full bg-amber-500/20 text-amber-400 inline-flex items-center justify-center font-black">
+                                                1
+                                              </span>
+                                            ) : idx === 1 ? (
+                                              <span className="w-6 h-6 rounded-full bg-slate-400/20 text-slate-300 inline-flex items-center justify-center font-black">
+                                                2
+                                              </span>
+                                            ) : (
+                                              <span className="text-slate-500">{idx + 1}</span>
+                                            )}
+                                          </td>
+                                          <td className="py-3 px-2.5 font-semibold text-slate-100">
+                                            <span className="flex items-center gap-1.5 flex-wrap">
+                                              <span>{team.name}</span>
+                                              {isAdvancing && (
+                                                <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[10px] font-bold">
+                                                  {advancingLabel}
+                                                </span>
+                                              )}
+                                              {team.isPending && (
+                                                <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[10px] font-bold">
+                                                  Chờ bổ sung
+                                                </span>
+                                              )}
+                                              {teamMetaLabel(team) && (
+                                                <span className="text-[10px] text-slate-400 font-normal">{teamMetaLabel(team)}</span>
+                                              )}
+                                            </span>
+                                          </td>
+                                          <td className="py-3 px-2 text-center text-slate-300">{team.matchesPlayed}</td>
+                                          <td className="py-3 px-2 text-center font-bold text-emerald-400">{team.matchesWon}</td>
+                                          <td className="py-3 px-2 text-center font-bold text-rose-400">{team.matchesLost}</td>
+                                          <td
+                                            className={`py-3 px-2 text-center font-bold font-mono ${
+                                              diff > 0 ? 'text-emerald-400' : diff < 0 ? 'text-rose-400' : 'text-slate-400'
+                                            }`}
+                                          >
+                                            {diff > 0 ? `+${diff}` : diff}
+                                          </td>
+                                          <td className="py-3 px-2.5 text-center font-black text-amber-400 text-sm">
+                                            {team.points}
+                                          </td>
+                                        </tr>
+                                      );
+                                    })
+                                  )}
+                                </tbody>
+                              </table>
+                            </div>
+                          </div>
+                        );
+                      })}
+                      {catGroups.length === 0 && (
+                        <div className="text-xs text-slate-500">
+                          Hạng mục này chưa có bảng đấu (thể thức loại trực tiếp hoặc chưa xếp bảng).
+                        </div>
+                      )}
                     </div>
                   </div>
                 );
               })}
             </div>
-          </div>
-            </>
           )}
 
           {activeTab === 'schedule' && (
@@ -3735,18 +5795,21 @@ export const TournamentsView: React.FC = () => {
               </h3>
               <div className="flex items-center gap-3">
                 <span className="text-xs text-slate-400 font-mono tabular-nums">
-                  {activeTourneyDetail.matches.length} trận đấu
+                  {scopedMatches.length} trận đấu
                 </span>
                 {isClubAdmin && !isTournamentCompleted && (
                   <button
                     type="button"
                     disabled={eligibleTeams.length < 2}
                     onClick={() =>
-                      openCreateBracketMatchModal({
-                        stage: 'group',
-                        roundName: 'Vòng Bảng',
-                        orderIndex: activeTourneyDetail.matches.length + 1,
-                      })
+                      openCreateBracketMatchModal(
+                        {
+                          stage: 'group',
+                          roundName: 'Vòng Bảng',
+                          orderIndex: scopedMatches.length + 1,
+                        },
+                        activeCategory?.id ?? null
+                      )
                     }
                     className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 disabled:cursor-not-allowed border border-slate-700 text-xs font-bold text-emerald-400 transition cursor-pointer"
                   >
@@ -3756,6 +5819,96 @@ export const TournamentsView: React.FC = () => {
                 )}
               </div>
             </div>
+
+            {scheduleConflicts.length > 0 && (
+              <div
+                className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 space-y-1.5"
+                data-testid="schedule-conflict-warnings"
+              >
+                <div className="text-xs font-extrabold text-rose-300 flex items-center gap-1.5">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  Cảnh báo trùng lịch ({scheduleConflicts.length}) — kiểm tra trên tất cả hạng mục
+                </div>
+                <ul className="space-y-1 text-[11px] font-semibold text-rose-200">
+                  {scheduleConflicts.map((conflict, idx) => (
+                    <li key={idx} className="flex items-start gap-1.5">
+                      <span className="shrink-0">•</span>
+                      <span>{conflict.message}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {tournamentCategories.length > 1 && (
+              <div
+                className="rounded-xl border border-slate-800 bg-slate-950/50 p-4 space-y-3"
+                data-testid="tournament-overview-by-court"
+              >
+                <div className="text-xs font-extrabold uppercase tracking-wider text-slate-300">
+                  Tổng Quan Lịch Theo Sân (tất cả hạng mục)
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {courtOverview.map(({ court, matches: courtMatches }) => (
+                    <div
+                      key={court.id}
+                      className="rounded-lg border border-slate-800 bg-slate-900/80 p-3 space-y-1.5"
+                      data-testid={`court-overview-${court.id}`}
+                    >
+                      <div className="text-xs font-bold text-sky-300 flex items-center gap-1.5">
+                        <MapPin className="w-3.5 h-3.5" />
+                        {court.name}
+                        <span className="text-slate-500 font-normal">· {courtMatches.length} trận</span>
+                      </div>
+                      {courtMatches.length === 0 ? (
+                        <div className="text-[11px] text-slate-500">Chưa xếp trận.</div>
+                      ) : (
+                        <ul className="space-y-1">
+                          {courtMatches.map((cm) => {
+                            const ct1 =
+                              activeTourneyDetail.teams.find((t) => t.id === cm.team1Id)?.name ||
+                              'Chờ xác định';
+                            const ct2 =
+                              activeTourneyDetail.teams.find((t) => t.id === cm.team2Id)?.name ||
+                              'Chờ xác định';
+                            return (
+                              <li key={cm.id} className="text-[11px] text-slate-300 flex items-start gap-2">
+                                <span className="font-mono text-slate-400 shrink-0 w-10">
+                                  {toTimeInputValue(cm.scheduledAt) || '--:--'}
+                                </span>
+                                <span className="shrink-0 px-1.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-bold">
+                                  {categoryNameFor(cm.categoryId)}
+                                </span>
+                                <span className="min-w-0 break-words">
+                                  {ct1} vs {ct2}
+                                  <span className="text-slate-500">
+                                    {' '}· {cm.roundName}
+                                    {cm.status === 'completed' ? ` · ${cm.score || 'Xong'}` : ''}
+                                  </span>
+                                </span>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      )}
+                    </div>
+                  ))}
+                  {tournamentCourts.length === 0 && (
+                    <div className="text-[11px] text-slate-500">Giải chưa cấu hình sân thi đấu.</div>
+                  )}
+                </div>
+                {unscheduledMatches.length > 0 && (
+                  <div className="text-[11px] text-slate-400">
+                    {unscheduledMatches.length} trận chưa xếp sân (
+                    {unscheduledMatches
+                      .map((m) => `${categoryNameFor(m.categoryId)}: ${m.roundName}`)
+                      .slice(0, 6)
+                      .join('; ')}
+                    {unscheduledMatches.length > 6 ? '…' : ''}).
+                  </div>
+                )}
+              </div>
+            )}
 
             {isTournamentScheduled && (
               <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs font-semibold text-amber-300">
@@ -3779,7 +5932,7 @@ export const TournamentsView: React.FC = () => {
             )}
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {activeTourneyDetail.matches.map((m) => {
+              {scopedMatches.map((m) => {
                 const team1 = activeTourneyDetail.teams.find(t => t.id === m.team1Id);
                 const team2 = activeTourneyDetail.teams.find(t => t.id === m.team2Id);
                 const isCompleted = m.status === 'completed';
@@ -3811,8 +5964,15 @@ export const TournamentsView: React.FC = () => {
                       live ? 'border-rose-500/50 shadow-lg shadow-rose-500/10' : 'border-slate-800 hover:border-slate-700'
                     }`}
                   >
-                    <div className="flex items-center justify-between text-xs text-slate-400">
-                      <span className="font-bold text-emerald-400">{m.roundName}</span>
+                    <div className="flex items-center justify-between text-xs text-slate-400 gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="font-bold text-emerald-400 truncate">{m.roundName}</span>
+                        {tournamentCategories.length > 1 && (
+                          <span className="shrink-0 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-bold">
+                            {categoryNameFor(m.categoryId)}
+                          </span>
+                        )}
+                      </div>
                       <div className="flex items-center gap-2 flex-wrap justify-end">
                         {m.courtName && (
                           <span
@@ -3887,7 +6047,28 @@ export const TournamentsView: React.FC = () => {
                             )}
                           </>
                         ) : (
-                          <span className="text-xs text-slate-500 font-semibold">Chờ đấu</span>
+                          <div className="space-y-1.5">
+                            <span className="text-xs text-slate-500 font-semibold block">Chờ đấu</span>
+                            {isClubAdmin && !isTournamentCompleted && (
+                              <button
+                                type="button"
+                                disabled={savingAction !== null || !m.team1Id || !m.team2Id}
+                                title={
+                                  !m.team1Id || !m.team2Id
+                                    ? 'Trận đấu chưa đủ hai đội để nhập tỉ số.'
+                                    : !isTournamentStarted
+                                      ? "Giải đấu chưa bắt đầu. Vui lòng bấm 'Bắt Đầu Giải' trước khi nhập kết quả."
+                                      : 'Nhập tỉ số trực tiếp cho trận này'
+                                }
+                                onClick={() => openManualScoreModal(m)}
+                                data-testid={`tournament-enter-score-${m.id}`}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-[11px] font-bold text-emerald-300 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                              >
+                                <Edit3 className="w-3 h-3" />
+                                <span>Nhập Tỉ Số</span>
+                              </button>
+                            )}
+                          </div>
                         )}
                       </div>
                     </div>
@@ -3940,7 +6121,7 @@ export const TournamentsView: React.FC = () => {
                               )}
                               {joinedReferees.length === 0 && (
                                 <span className="text-[11px] text-slate-500">
-                                  Chưa có trọng tài tham gia — tạo link mời ở tab Thông Tin.
+                                  Chưa có trọng tài tham gia — tạo link ở mục &quot;Link Mời Trọng Tài&quot; trong tab Thông Tin.
                                 </span>
                               )}
                             </>
@@ -4149,54 +6330,70 @@ export const TournamentsView: React.FC = () => {
 
               <div>
                 <label className="text-xs font-bold text-slate-400 block mb-1.5">
-                  Tỉ số trận (1 ván quyết định thắng thua)
+                  Tỉ số trận
+                  {recordingCategory ? ` · ${recordingCategory.name}` : ''}
                 </label>
-                <div className="grid grid-cols-5 items-center gap-2">
-                  <input
-                    id="tournament-score-team1"
-                    type="number"
-                    inputMode="numeric"
-                    aria-label={`Điểm: ${recordingTeam1Name}`}
-                    value={scoreTeam1}
-                    onChange={(e) => {
-                      const val = e.target.value === '' ? '' : Number(e.target.value);
-                      setScoreTeam1(val);
-                      setScoreFormError(null);
-                    }}
-                    className="col-span-2 bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-center font-mono font-bold text-lg text-white focus:outline-none focus:border-emerald-500"
-                  />
-                  <span className="text-center font-black text-slate-500">-</span>
-                  <input
-                    id="tournament-score-team2"
-                    type="number"
-                    inputMode="numeric"
-                    aria-label={`Điểm: ${recordingTeam2Name}`}
-                    value={scoreTeam2}
-                    onChange={(e) => {
-                      const val = e.target.value === '' ? '' : Number(e.target.value);
-                      setScoreTeam2(val);
-                      setScoreFormError(null);
-                    }}
-                    className="col-span-2 bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-center font-mono font-bold text-lg text-white focus:outline-none focus:border-emerald-500"
-                  />
+                <div className="space-y-2" data-testid="score-sets-editor">
+                  {scoreSets.map((row, idx) => (
+                    <div
+                      key={idx}
+                      className="grid grid-cols-[62px_minmax(0,1fr)_16px_minmax(0,1fr)] items-center gap-2"
+                    >
+                      <span className="text-[11px] font-bold text-slate-400">
+                        {manualScoreSetLabel(idx, recordingRules)}
+                      </span>
+                      <input
+                        id={`tournament-score-set-${idx}-team1`}
+                        type="text"
+                        inputMode="numeric"
+                        aria-label={`${manualScoreSetLabel(idx, recordingRules)} - Điểm: ${recordingTeam1Name}`}
+                        data-testid={`score-set-${idx}-t1`}
+                        value={row.t1}
+                        onChange={(e) => {
+                          const raw = e.target.value.replace(/[^\d]/g, '');
+                          setScoreSets((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, t1: raw } : item))
+                          );
+                          setScoreFormError(null);
+                        }}
+                        className="bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-center font-mono font-bold text-lg text-white focus:outline-none focus:border-emerald-500"
+                      />
+                      <span className="text-center font-black text-slate-500">-</span>
+                      <input
+                        id={`tournament-score-set-${idx}-team2`}
+                        type="text"
+                        inputMode="numeric"
+                        aria-label={`${manualScoreSetLabel(idx, recordingRules)} - Điểm: ${recordingTeam2Name}`}
+                        data-testid={`score-set-${idx}-t2`}
+                        value={row.t2}
+                        onChange={(e) => {
+                          const raw = e.target.value.replace(/[^\d]/g, '');
+                          setScoreSets((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, t2: raw } : item))
+                          );
+                          setScoreFormError(null);
+                        }}
+                        className="bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-center font-mono font-bold text-lg text-white focus:outline-none focus:border-emerald-500"
+                      />
+                    </div>
+                  ))}
                 </div>
-                <div className="grid grid-cols-5 gap-2 mt-1">
-                  <label
-                    htmlFor="tournament-score-team1"
-                    className="col-span-2 text-center text-[11px] font-bold text-slate-300 truncate"
-                    title={`Điểm: ${recordingTeam1Name}`}
-                  >
-                    Điểm: {recordingTeam1Name}
-                  </label>
+                <div className="grid grid-cols-[62px_minmax(0,1fr)_16px_minmax(0,1fr)] gap-2 mt-1">
                   <span />
-                  <label
-                    htmlFor="tournament-score-team2"
-                    className="col-span-2 text-center text-[11px] font-bold text-slate-300 truncate"
-                    title={`Điểm: ${recordingTeam2Name}`}
-                  >
-                    Điểm: {recordingTeam2Name}
-                  </label>
+                  <span className="text-center text-[11px] font-bold text-slate-300 truncate" title={recordingTeam1Name}>
+                    {recordingTeam1Name}
+                  </span>
+                  <span />
+                  <span className="text-center text-[11px] font-bold text-slate-300 truncate" title={recordingTeam2Name}>
+                    {recordingTeam2Name}
+                  </span>
                 </div>
+                <p className="text-[11px] text-slate-400 mt-2 leading-relaxed">
+                  Luật giải: {recordingRules.label}.
+                  {recordingMaxSets > 1
+                    ? ` Nhập các ${recordingRules.scoringMode === 'games' ? 'set' : 'ván'} đã thi đấu theo thứ tự; để trống các ván sau nếu trận kết thúc sớm.`
+                    : ''}
+                </p>
               </div>
 
               <div className="flex items-center justify-between gap-3 pt-2">
@@ -4219,13 +6416,14 @@ export const TournamentsView: React.FC = () => {
                 <div className="flex items-center gap-3">
                 <button
                   type="button"
-                  onClick={() => { setRecordingMatch(null); setScoreFormError(null); }}
+                  onClick={() => { setRecordingMatch(null); setScoreSets([]); setScoreFormError(null); }}
                   className="px-4 py-2 rounded-lg bg-slate-800 text-slate-300 text-xs font-bold hover:bg-slate-700 cursor-pointer"
                 >
                   Hủy
                 </button>
                 <button
                   type="submit"
+                  data-testid="score-submit"
                   className="px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
                 >
                   {savingAction === 'score' ? (
@@ -4255,6 +6453,13 @@ export const TournamentsView: React.FC = () => {
               <Trophy className="w-5 h-5" />
               Thiết Lập Bục Vinh Danh Vô Địch
             </h3>
+            <p className="text-[11px] text-slate-400">
+              {tournamentCategories.length > 1
+                ? 'Bục vinh danh từng hạng mục được cập nhật tự động khi có kết quả trận (chung kết, tranh hạng ba). Mục này cập nhật bục vinh danh chung hiển thị trên banner giải.'
+                : podiumHasThirdPlace
+                  ? 'Hệ thống tự tạo trận tranh hạng ba giữa 2 đội thua bán kết; đội thắng được ghi Hạng Ba, đội thua Đồng Hạng Ba.'
+                  : 'Giải không có trận tranh hạng ba: cả 2 đội thua bán kết được ghi Đồng Hạng Ba.'}
+            </p>
 
             <form onSubmit={handleSavePodium} noValidate className="space-y-4">
               <fieldset disabled={savingAction !== null} className="space-y-4">
@@ -4287,12 +6492,14 @@ export const TournamentsView: React.FC = () => {
               </div>
 
               <div>
-                <label className="text-xs font-bold text-amber-600 block mb-1">🥉 Hạng Ba</label>
+                <label className="text-xs font-bold text-amber-600 block mb-1">
+                  🥉 {podiumHasThirdPlace ? 'Hạng Ba' : 'Đồng Hạng Ba'}
+                </label>
                 <input
                   type="text"
                   value={thirdPlaceName}
                   onChange={(e) => setThirdPlaceName(e.target.value)}
-                  placeholder="VD: Cặp Nghĩa & Trang"
+                  placeholder={podiumHasThirdPlace ? 'VD: Cặp Nghĩa & Trang' : 'VD: Đồng hạng ba: Cặp A, Cặp B'}
                   className="w-full bg-slate-800 border border-slate-600 rounded-lg px-3 py-2 text-sm text-slate-200 focus:outline-none"
                 />
               </div>
@@ -4351,6 +6558,29 @@ export const TournamentsView: React.FC = () => {
 
             <form onSubmit={handleAddTournamentMatch} noValidate className="space-y-4">
               <fieldset disabled={savingAction !== null} className="space-y-4">
+              {tournamentCategories.length > 0 && (
+                <div>
+                  <label className="text-xs font-bold text-slate-400 block mb-1">Hạng Mục Thi Đấu</label>
+                  <select
+                    value={newMatchCategoryId}
+                    onChange={(e) => {
+                      setNewMatchCategoryId(e.target.value);
+                      setNewMatchGroupId('');
+                      setNewMatchTeam1Id('');
+                      setNewMatchTeam2Id('');
+                      setMatchFormError(null);
+                    }}
+                    data-testid="new-match-category-select"
+                    className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-500"
+                  >
+                    {tournamentCategories.map((cat) => (
+                      <option key={cat.id} value={cat.id}>
+                        {cat.name} · {categoryMetaLabel(cat)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="text-xs font-bold text-slate-400 block mb-1">Vòng Đấu</label>
@@ -4388,7 +6618,7 @@ export const TournamentsView: React.FC = () => {
                     className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-500"
                   >
                     <option value="">-- Chọn bảng --</option>
-                    {activeTourneyDetail.groups.map((g) => (
+                    {newMatchGroupOptions.map((g) => (
                       <option key={g.id} value={g.id}>{g.name}</option>
                     ))}
                   </select>
@@ -4426,9 +6656,9 @@ export const TournamentsView: React.FC = () => {
                   />
                 </div>
               </div>
-              {pendingTeams.length > 0 && (
+              {newMatchPendingCount > 0 && (
                 <p className="text-[11px] text-amber-300">
-                  {pendingTeams.length} đội chờ bổ sung không hiển thị để xếp lịch.
+                  {newMatchPendingCount} đội chờ bổ sung không hiển thị để xếp lịch.
                 </p>
               )}
 
@@ -4517,6 +6747,29 @@ export const TournamentsView: React.FC = () => {
 
             <form onSubmit={handleEditTournamentMatch} noValidate className="space-y-4">
               <fieldset disabled={savingAction !== null} className="space-y-4">
+              {tournamentCategories.length > 0 && (
+                <div>
+                  <label className="text-xs font-bold text-slate-400 block mb-1">Hạng Mục Thi Đấu</label>
+                  <select
+                    value={editMatchCategoryId}
+                    onChange={(e) => {
+                      setEditMatchCategoryId(e.target.value);
+                      setEditMatchGroupId('');
+                      setEditMatchTeam1Id('');
+                      setEditMatchTeam2Id('');
+                      setEditMatchError(null);
+                    }}
+                    data-testid="edit-match-category-select"
+                    className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-500"
+                  >
+                    {tournamentCategories.map((cat) => (
+                      <option key={cat.id} value={cat.id}>
+                        {cat.name} · {categoryMetaLabel(cat)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="text-xs font-bold text-slate-400 block mb-1">Vòng Đấu</label>
@@ -4554,7 +6807,7 @@ export const TournamentsView: React.FC = () => {
                     className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-500"
                   >
                     <option value="">-- Chọn bảng --</option>
-                    {activeTourneyDetail.groups.map((g) => (
+                    {editMatchGroupOptions.map((g) => (
                       <option key={g.id} value={g.id}>{g.name}</option>
                     ))}
                   </select>
@@ -4659,6 +6912,324 @@ export const TournamentsView: React.FC = () => {
               </div>
               </fieldset>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: Edit Team (name / category / group / players) */}
+      {editingTeam && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          data-testid="team-edit-modal"
+        >
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-lg p-6 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <h3 className="text-lg font-bold text-white flex items-center gap-2">
+                <Edit3 className="w-5 h-5 text-emerald-400" />
+                Sửa Đội / Cặp Đấu
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  if (savingAction === 'team') return;
+                  setEditingTeam(null);
+                  setEditTeamError(null);
+                }}
+                disabled={savingAction === 'team'}
+                className="p-1 text-slate-400 hover:text-white rounded-lg cursor-pointer disabled:opacity-50"
+                aria-label="Đóng"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {editTeamError && (
+              <div
+                className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-300 text-xs font-semibold flex items-start gap-2"
+                data-testid="team-edit-error"
+              >
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span className="break-words">{editTeamError}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleUpdateTeam} noValidate className="space-y-4">
+              <fieldset disabled={savingAction !== null} className="space-y-4">
+                {tournamentCategories.length > 0 && (
+                  <div>
+                    <label className="text-xs font-bold text-slate-400 block mb-1">Hạng Mục Thi Đấu *</label>
+                    <select
+                      value={editTeamCategory ? String(editTeamCategory.id) : ''}
+                      onChange={(e) => {
+                        setEditTeamCategoryId(e.target.value);
+                        setEditTeamGroupId('');
+                        setEditTeamError(null);
+                      }}
+                      data-testid="team-edit-category"
+                      className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
+                    >
+                      {tournamentCategories.map((cat) => (
+                        <option key={cat.id} value={cat.id}>
+                          {cat.name} · {categoryMetaLabel(cat)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                <div>
+                  <label className="text-xs font-bold text-slate-400 block mb-1">Tên Đội / Cặp Đấu *</label>
+                  <input
+                    type="text"
+                    value={editTeamName}
+                    onChange={(e) => {
+                      setEditTeamName(e.target.value);
+                      setEditTeamError(null);
+                    }}
+                    data-testid="team-edit-name"
+                    className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-xs font-bold text-slate-400 block mb-1">Phân Bảng Đấu</label>
+                  <select
+                    value={editTeamGroupId}
+                    onChange={(e) => setEditTeamGroupId(e.target.value)}
+                    data-testid="team-edit-group"
+                    className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
+                  >
+                    <option value="">-- Chưa xếp bảng --</option>
+                    {editTeamGroups.map((g) => (
+                      <option key={g.id} value={g.id}>{g.name}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-xs font-bold text-slate-400 block mb-1">Thành Viên 1</label>
+                    <SearchableSelect
+                      value={editTeamPlayer1Id}
+                      options={editTeamPlayerOptions}
+                      onChange={(next) => {
+                        setEditTeamPlayer1Id(next);
+                        if (next !== GUEST_PLAYER) setEditTeamPlayer1GuestName('');
+                        setEditTeamError(null);
+                      }}
+                      placeholder="-- Không chọn --"
+                      ariaLabel="Tìm thành viên 1"
+                      testId="team-edit-player1-search"
+                      emptyText="Không tìm thấy thành viên phù hợp"
+                    />
+                    {editTeamPlayer1Id === GUEST_PLAYER && (
+                      <input
+                        type="text"
+                        value={editTeamPlayer1GuestName}
+                        onChange={(e) => {
+                          setEditTeamPlayer1GuestName(e.target.value);
+                          setEditTeamError(null);
+                        }}
+                        placeholder="Nhập tên VĐV khách"
+                        className="mt-2 w-full bg-slate-800 border border-amber-500/60 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-amber-400"
+                      />
+                    )}
+                  </div>
+                  {editTeamMatchesDoubles && (
+                    <div>
+                      <label className="text-xs font-bold text-slate-400 block mb-1">Thành Viên 2</label>
+                      <SearchableSelect
+                        value={editTeamPlayer2Id}
+                        options={editTeamPlayerOptions}
+                        onChange={(next) => {
+                          setEditTeamPlayer2Id(next);
+                          if (next !== GUEST_PLAYER) setEditTeamPlayer2GuestName('');
+                          setEditTeamError(null);
+                        }}
+                        placeholder="-- Không chọn --"
+                        ariaLabel="Tìm thành viên 2"
+                        testId="team-edit-player2-search"
+                        emptyText="Không tìm thấy thành viên phù hợp"
+                      />
+                      {editTeamPlayer2Id === GUEST_PLAYER && (
+                        <input
+                          type="text"
+                          value={editTeamPlayer2GuestName}
+                          onChange={(e) => {
+                            setEditTeamPlayer2GuestName(e.target.value);
+                            setEditTeamError(null);
+                          }}
+                          placeholder="Nhập tên VĐV khách"
+                          className="mt-2 w-full bg-slate-800 border border-amber-500/60 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-amber-400"
+                        />
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-xs font-bold text-slate-400 block mb-1">Trình Độ Đội</label>
+                    <select
+                      value={editTeamLevel}
+                      onChange={(e) => setEditTeamLevel(e.target.value)}
+                      className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
+                    >
+                      <option value="">Tự suy ra từ thành viên / chưa rõ</option>
+                      {['A', 'B', 'C', 'D', 'A-B', 'A-C', 'A-D', 'B-C', 'B-D', 'C-D'].map((level) => (
+                        <option key={level} value={level}>{level}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-xs font-bold text-slate-400 block mb-1">Giới Tính Đội</label>
+                    <select
+                      value={editTeamGender}
+                      onChange={(e) => setEditTeamGender(e.target.value)}
+                      className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
+                    >
+                      <option value="">Tự suy ra từ thành viên / chưa rõ</option>
+                      <option value="male">Nam</option>
+                      <option value="female">Nữ</option>
+                      <option value="other">Khác</option>
+                      <option value="mixed">Đôi nam nữ</option>
+                    </select>
+                  </div>
+                </div>
+
+                <label className="flex items-start gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/5 px-3.5 py-2.5 text-xs text-amber-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={editTeamPending}
+                    onChange={(e) => {
+                      setEditTeamPending(e.target.checked);
+                      setEditTeamError(null);
+                    }}
+                    className="mt-0.5 accent-amber-500"
+                  />
+                  <span>
+                    <span className="font-bold">Đội chờ bổ sung VĐV</span> — cho phép lưu đội chỉ có tên khi chưa
+                    đủ người và đội sẽ không được xếp lịch.
+                  </span>
+                </label>
+
+                <p className="text-[11px] text-slate-500">
+                  Nếu đội đã có trận đấu, hệ thống sẽ chặn đổi hạng mục/bảng để giữ đúng lịch và BXH.
+                </p>
+
+                <div className="flex items-center justify-end gap-3 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (savingAction === 'team') return;
+                      setEditingTeam(null);
+                      setEditTeamError(null);
+                    }}
+                    disabled={savingAction === 'team'}
+                    className="px-4 py-2 rounded-lg bg-slate-800 text-slate-300 text-xs font-bold hover:bg-slate-700 cursor-pointer disabled:opacity-50"
+                  >
+                    Hủy
+                  </button>
+                  <button
+                    type="submit"
+                    data-testid="team-edit-submit"
+                    className="px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+                  >
+                    {savingAction === 'team' ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        Đang lưu...
+                      </>
+                    ) : (
+                      'Lưu Thay Đổi'
+                    )}
+                  </button>
+                </div>
+              </fieldset>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: Delete Team Confirm */}
+      {teamDeleteConfirm && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          data-testid="team-delete-modal"
+        >
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-md p-6 space-y-4 shadow-2xl">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-800 pb-3">
+              <h3 className="text-lg font-bold text-white flex items-center gap-2">
+                <Trash2 className="w-5 h-5 text-rose-400" />
+                Xóa Đội / Cặp Đấu
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  if (savingAction === 'team') return;
+                  setTeamDeleteConfirm(null);
+                  setTeamDeleteError(null);
+                }}
+                disabled={savingAction === 'team'}
+                className="p-1 text-slate-400 hover:text-white rounded-lg cursor-pointer disabled:opacity-50"
+                aria-label="Đóng"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <p className="text-sm font-bold text-white break-words">
+              Xóa đội &quot;{teamDeleteConfirm.team.name}&quot;?
+            </p>
+            <p className="text-xs text-slate-300 leading-relaxed break-words">
+              {teamDeleteConfirm.message}
+            </p>
+            {teamDeleteError && (
+              <div
+                className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-300 text-xs font-semibold flex items-start gap-2"
+                data-testid="team-delete-error"
+              >
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span className="break-words">{teamDeleteError}</span>
+              </div>
+            )}
+            <div className="flex items-center justify-end gap-3 pt-2">
+              <button
+                type="button"
+                data-testid="team-delete-cancel"
+                onClick={() => {
+                  if (savingAction === 'team') return;
+                  setTeamDeleteConfirm(null);
+                  setTeamDeleteError(null);
+                }}
+                disabled={savingAction === 'team'}
+                className="px-4 py-2 rounded-lg bg-slate-800 text-slate-300 text-xs font-bold hover:bg-slate-700 cursor-pointer disabled:opacity-50"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                data-testid="team-delete-confirm-btn"
+                onClick={() => void confirmDeleteTeam()}
+                disabled={savingAction !== null}
+                className="px-5 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold transition cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+              >
+                {savingAction === 'team' ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    Đang xóa...
+                  </>
+                ) : (
+                  <>
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Xóa Đội
+                  </>
+                )}
+              </button>
+            </div>
           </div>
         </div>
       )}

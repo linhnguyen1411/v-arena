@@ -6,7 +6,7 @@ import { api } from '../services/api.ts';
 import { DateInputVn } from './DateInputVn.tsx';
 import { 
   Users, UserPlus, Phone, Award, Edit, Check, X, 
-  Search, ShieldCheck, Dumbbell, Eye, Loader2, AlertCircle
+  Search, ShieldCheck, Dumbbell, Eye, Loader2, AlertCircle, Trash2
 } from 'lucide-react';
 
 interface ToastState {
@@ -28,6 +28,9 @@ export const MembersView: React.FC = () => {
   const [search, setSearch] = useState('');
   const [showAddModal, setShowAddModal] = useState(false);
   const [editingMember, setEditingMember] = useState<Member | null>(null);
+  const [deletingMember, setDeletingMember] = useState<Member | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   // Form State
   const [name, setName] = useState('');
@@ -36,6 +39,8 @@ export const MembersView: React.FC = () => {
   const [dateOfBirth, setDateOfBirth] = useState('');
   const [skillLevel, setSkillLevel] = useState<'beginner' | 'intermediate' | 'advanced' | 'pro'>('intermediate');
   const [dominantHand, setDominantHand] = useState<'left' | 'right'>('right');
+  const [level, setLevel] = useState('');
+  const [gender, setGender] = useState('');
 
   useEffect(() => {
     if (activeClub) {
@@ -85,6 +90,8 @@ export const MembersView: React.FC = () => {
         dateOfBirth: dateOfBirth || null,
         skillLevel,
         dominantHand,
+        level,
+        gender,
       }, getAuthTokenForClub(activeClub.id));
 
       setShowAddModal(false);
@@ -92,6 +99,8 @@ export const MembersView: React.FC = () => {
       setNickname('');
       setPhone('');
       setDateOfBirth('');
+      setLevel('');
+      setGender('');
       showToast('success', 'Đã thêm thành viên mới.');
       await loadMembers(activeClub.id);
     } catch (err: any) {
@@ -124,6 +133,8 @@ export const MembersView: React.FC = () => {
         dateOfBirth: editingMember.dateOfBirth || null,
         skillLevel: editingMember.skillLevel,
         dominantHand: editingMember.dominantHand,
+        level: editingMember.level || '',
+        gender: editingMember.gender || '',
         isActive: editingMember.isActive,
       }, getAuthTokenForClub(activeClub.id));
 
@@ -136,6 +147,34 @@ export const MembersView: React.FC = () => {
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleDeleteMember = async () => {
+    if (!activeClub || !deletingMember || deleting) return;
+    if (!isClubAdmin) {
+      setDeleteError('Chỉ Admin CLB mới có quyền xóa thành viên.');
+      return;
+    }
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await api.deleteMember(activeClub.id, deletingMember.id, getAuthTokenForClub(activeClub.id));
+      const deletedName = deletingMember.name;
+      setDeletingMember(null);
+      showToast('success', `Đã xóa thành viên "${deletedName}".`);
+      await loadMembers(activeClub.id);
+    } catch (err: any) {
+      setDeleteError(err?.message || 'Không thể xóa thành viên.');
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const genderLabel = (value: string) => {
+    if (value === 'male') return 'Nam';
+    if (value === 'female') return 'Nữ';
+    if (value === 'other') return 'Khác';
+    return '';
   };
 
   const filtered = members.filter(m => 
@@ -256,22 +295,48 @@ export const MembersView: React.FC = () => {
                 </div>
 
                 {isClubAdmin && (
-                  <button
-                    type="button"
-                    onClick={() => { setFormError(null); setEditingMember(m); }}
-                    className="p-1.5 rounded-lg bg-slate-800 text-slate-400 hover:text-white hover:bg-slate-700 transition cursor-pointer shrink-0"
-                    title="Chỉnh sửa thông tin"
-                  >
-                    <Edit className="w-3.5 h-3.5" />
-                  </button>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => { setFormError(null); setEditingMember(m); }}
+                      className="p-1.5 rounded-lg bg-slate-800 text-slate-400 hover:text-white hover:bg-slate-700 transition cursor-pointer"
+                      title="Chỉnh sửa thông tin"
+                    >
+                      <Edit className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setDeleteError(null); setDeletingMember(m); }}
+                      className="p-1.5 rounded-lg bg-slate-800 text-slate-400 hover:text-rose-400 hover:bg-rose-500/15 transition cursor-pointer"
+                      title="Xóa thành viên"
+                      data-testid={`member-delete-${m.id}`}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 )}
               </div>
 
               {/* Badges */}
-              <div className="flex items-center gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
                 <span className="px-2.5 py-0.5 rounded-full font-bold uppercase text-[10px] bg-slate-800 text-slate-300 border border-slate-700">
                   {m.skillLevel === 'pro' ? 'Bán Chuyên' : m.skillLevel === 'advanced' ? 'Nâng Cao' : m.skillLevel === 'intermediate' ? 'Trung Bình' : 'Tập Sự'}
                 </span>
+                {m.level && (
+                  <span className="px-2 py-0.5 rounded-full font-bold text-[10px] bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                    Hạng {m.level}
+                  </span>
+                )}
+                {genderLabel(m.gender) && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] bg-sky-500/15 text-sky-300 border border-sky-500/30">
+                    {genderLabel(m.gender)}
+                  </span>
+                )}
+                {!m.isActive && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                    Tạm nghỉ
+                  </span>
+                )}
                 <span className="px-2 py-0.5 rounded-full text-[10px] bg-slate-800 text-slate-400">
                   Tay {m.dominantHand === 'left' ? 'trái' : 'phải'}
                 </span>
@@ -395,6 +460,39 @@ export const MembersView: React.FC = () => {
                 </div>
               </div>
 
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-bold text-slate-400 block mb-1">Giới tính</label>
+                  <select
+                    value={gender}
+                    onChange={(e) => setGender(e.target.value)}
+                    className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
+                    data-testid="member-create-gender"
+                  >
+                    <option value="">Chưa xác định</option>
+                    <option value="male">Nam</option>
+                    <option value="female">Nữ</option>
+                    <option value="other">Khác</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="text-xs font-bold text-slate-400 block mb-1">Hạng trình độ (A-D)</label>
+                  <select
+                    value={level}
+                    onChange={(e) => setLevel(e.target.value)}
+                    className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
+                    data-testid="member-create-level"
+                  >
+                    <option value="">Chưa xếp hạng</option>
+                    <option value="A">Hạng A</option>
+                    <option value="B">Hạng B</option>
+                    <option value="C">Hạng C</option>
+                    <option value="D">Hạng D</option>
+                  </select>
+                </div>
+              </div>
+
               <div className="flex items-center justify-end gap-3 pt-2">
                 <button
                   type="button"
@@ -507,6 +605,39 @@ export const MembersView: React.FC = () => {
                 </div>
               </div>
 
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-bold text-slate-400 block mb-1">Giới tính</label>
+                  <select
+                    value={editingMember.gender || ''}
+                    onChange={(e) => setEditingMember({ ...editingMember, gender: e.target.value })}
+                    className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
+                    data-testid="member-edit-gender"
+                  >
+                    <option value="">Chưa xác định</option>
+                    <option value="male">Nam</option>
+                    <option value="female">Nữ</option>
+                    <option value="other">Khác</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="text-xs font-bold text-slate-400 block mb-1">Hạng trình độ (A-D)</label>
+                  <select
+                    value={editingMember.level || ''}
+                    onChange={(e) => setEditingMember({ ...editingMember, level: e.target.value })}
+                    className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
+                    data-testid="member-edit-level"
+                  >
+                    <option value="">Chưa xếp hạng</option>
+                    <option value="A">Hạng A</option>
+                    <option value="B">Hạng B</option>
+                    <option value="C">Hạng C</option>
+                    <option value="D">Hạng D</option>
+                  </select>
+                </div>
+              </div>
+
               <div className="flex items-center justify-end gap-3 pt-2">
                 <button
                   type="button"
@@ -531,6 +662,56 @@ export const MembersView: React.FC = () => {
               </div>
               </fieldset>
             </form>
+          </div>
+        </div>
+      )}
+      {/* MODAL 3: Delete Member Confirm */}
+      {deletingMember && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-md p-6 space-y-4 shadow-2xl">
+            <h3 className="text-lg font-bold text-white flex items-center gap-2">
+              <Trash2 className="w-5 h-5 text-rose-400" />
+              Xóa Thành Viên
+            </h3>
+            {deleteError && (
+              <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-300 text-xs font-semibold flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{deleteError}</span>
+              </div>
+            )}
+            <p className="text-sm text-slate-300">
+              Bạn có chắc muốn xóa thành viên <strong className="text-white">{deletingMember.name}</strong>?
+            </p>
+            <p className="text-xs text-slate-400">
+              Chỉ xóa được thành viên chưa tham gia trận đấu, giải đấu hoặc giao dịch quỹ nào.
+              Nếu thành viên đã có lịch sử, hãy chuyển sang trạng thái "Tạm nghỉ" để giữ dữ liệu.
+            </p>
+            <div className="flex items-center justify-end gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => { setDeletingMember(null); setDeleteError(null); }}
+                disabled={deleting}
+                className="px-4 py-2 rounded-lg bg-slate-800 text-slate-300 text-xs font-bold hover:bg-slate-700 cursor-pointer disabled:opacity-50"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                onClick={handleDeleteMember}
+                disabled={deleting}
+                className="px-5 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold transition cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+                data-testid="member-delete-confirm"
+              >
+                {deleting ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    Đang xóa...
+                  </>
+                ) : (
+                  'Xóa Thành Viên'
+                )}
+              </button>
+            </div>
           </div>
         </div>
       )}
