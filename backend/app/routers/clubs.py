@@ -2,14 +2,25 @@ import hashlib
 import secrets
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .. import hlcp, satellite
+from ..audit import record_audit
 from ..database import get_db
-from ..models import Club, ClubJoinToken, RefereeAccount, Tournament, TournamentReferee
+from ..images import normalize_club_logo
+from ..models import (
+    AuditLog,
+    Club,
+    ClubJoinToken,
+    RefereeAccount,
+    Tournament,
+    TournamentReferee,
+)
 from ..schemas import (
+    AuditLogOut,
+    ClubAdminCredentialsUpdate,
     ClubAuthMultipleOut,
     ClubAuthOut,
     ClubCreate,
@@ -34,6 +45,10 @@ from ..security import (
 )
 
 router = APIRouter(prefix="/clubs", tags=["clubs"])
+
+
+def _admin_actor(admin: dict, club: Club) -> str:
+    return str(admin.get("username") or club.admin_username or "admin")
 
 
 def _get_club(db: Session, club_id: int) -> Club:
@@ -290,6 +305,14 @@ def create_join_token(
         created_at=now,
     )
     db.add(record)
+    record_audit(
+        db,
+        actor=_admin_actor(admin, club),
+        role="club_admin",
+        action="club_create_join_token",
+        club_id=club.id,
+        details=f"token_id={record.id}, ttl={ttl}m",
+    )
     db.commit()
     db.refresh(record)
     return {
@@ -332,9 +355,9 @@ def revoke_join_token(
     club_id: int,
     token_id: int,
     db: Session = Depends(get_db),
-    _admin: dict = Depends(require_club_admin),
+    admin: dict = Depends(require_club_admin),
 ):
-    _get_club(db, club_id)
+    club = _get_club(db, club_id)
     row = db.scalar(
         select(ClubJoinToken).where(
             ClubJoinToken.id == token_id,
@@ -345,6 +368,14 @@ def revoke_join_token(
         raise HTTPException(status_code=404, detail="Không tìm thấy mã QR vào nhanh")
     if row.revoked_at is None:
         row.revoked_at = datetime.now(timezone.utc)
+        record_audit(
+            db,
+            actor=_admin_actor(admin, club),
+            role="club_admin",
+            action="club_revoke_join_token",
+            club_id=club.id,
+            details=f"token_id={row.id}",
+        )
         db.commit()
     return {"success": True, "message": "Đã thu hồi mã QR vào nhanh"}
 
@@ -384,10 +415,11 @@ def update_club(
     club_id: int,
     payload: ClubUpdate,
     db: Session = Depends(get_db),
-    _admin: dict = Depends(require_club_admin),
+    admin: dict = Depends(require_club_admin),
 ):
     club = _get_club(db, club_id)
     data = payload.model_dump(exclude_unset=True, by_alias=False)
+    changed: list[str] = []
 
     view_password = data.pop("view_password", None)
     if view_password and str(view_password).strip():
@@ -395,25 +427,149 @@ def update_club(
         if verify_password(clean_password, club.admin_password_hash):
             raise HTTPException(status_code=400, detail="Mật khẩu CLB phải khác mật khẩu Admin")
         club.view_password_hash = hash_password(clean_password)
+        changed.append("view_password")
 
     if data.get("slug") is not None and str(data["slug"]).strip():
         clean_slug = slugify(str(data["slug"]).strip())
         if not clean_slug:
             raise HTTPException(status_code=400, detail="Slug không hợp lệ")
         _ensure_unique_slug(db, clean_slug, exclude_club_id=club.id)
-        club.slug = clean_slug
+        if clean_slug != club.slug:
+            club.slug = clean_slug
+            changed.append("slug")
 
-    for field in ("name", "description", "location", "phone", "sport", "region"):
+    if "name" in data and data["name"] is not None:
+        clean_name = str(data["name"]).strip()
+        if not clean_name:
+            raise HTTPException(status_code=400, detail="Tên CLB không được để trống")
+        if clean_name != club.name:
+            club.name = clean_name
+            changed.append("name")
+
+    for field in ("description", "location", "phone"):
         if field in data and data[field] is not None:
-            setattr(club, field, str(data[field]).strip() if field in ("sport", "region") else data[field])
+            next_value = str(data[field])
+            if field == "phone":
+                next_value = next_value.strip()
+            if next_value != getattr(club, field):
+                setattr(club, field, next_value)
+                changed.append(field)
+
+    for field in ("sport", "region"):
+        if field in data and data[field] is not None:
+            next_value = str(data[field]).strip()
+            if field == "sport" and not next_value:
+                next_value = "Cầu lông"
+            if next_value != getattr(club, field):
+                setattr(club, field, next_value)
+                changed.append(field)
+
+    if "logo_url" in data:
+        next_logo = normalize_club_logo(data["logo_url"])
+        if next_logo != club.logo_url:
+            club.logo_url = next_logo
+            changed.append("logo_url")
+
     if "is_public" in data and data["is_public"] is not None:
-        club.is_public = bool(data["is_public"])
+        next_public = bool(data["is_public"])
+        if next_public != club.is_public:
+            club.is_public = next_public
+            changed.append("is_public")
+
     if data.get("default_loss_fee_per_player") is not None:
-        club.default_loss_fee_per_player = int(data["default_loss_fee_per_player"])
+        next_fee = int(data["default_loss_fee_per_player"])
+        if next_fee < 0:
+            raise HTTPException(status_code=400, detail="Mức phạt thua phải lớn hơn hoặc bằng 0")
+        if next_fee != club.default_loss_fee_per_player:
+            club.default_loss_fee_per_player = next_fee
+            changed.append("default_loss_fee_per_player")
+
+    if changed:
+        record_audit(
+            db,
+            actor=_admin_actor(admin, club),
+            role="club_admin",
+            action="club_update_settings",
+            club_id=club.id,
+            details="fields=" + ",".join(changed),
+        )
 
     db.commit()
     db.refresh(club)
     return club
+
+
+@router.post("/{club_id}/admin-credentials", response_model=ClubAuthOut)
+def update_admin_credentials(
+    club_id: int,
+    payload: ClubAdminCredentialsUpdate,
+    db: Session = Depends(get_db),
+    admin: dict = Depends(require_club_admin),
+):
+    club = _get_club(db, club_id)
+    current_password = str(payload.current_password or "")
+    if not verify_password(current_password, club.admin_password_hash):
+        raise HTTPException(status_code=400, detail="Mật khẩu Admin hiện tại không đúng")
+
+    new_username = str(payload.new_username or "").strip()
+    new_password = str(payload.new_password or "").strip()
+    if not new_username and not new_password:
+        raise HTTPException(status_code=400, detail="Vui lòng nhập ID đăng nhập mới hoặc mật khẩu mới")
+
+    changed: list[str] = []
+    if new_username and new_username != (club.admin_username or ""):
+        club.admin_username = new_username
+        changed.append("admin_username")
+
+    if new_password:
+        if len(new_password) < 8:
+            raise HTTPException(
+                status_code=400,
+                detail="Mật khẩu Admin mới phải có ít nhất 8 ký tự",
+            )
+        if club.view_password_hash and verify_password(new_password, club.view_password_hash):
+            raise HTTPException(
+                status_code=400,
+                detail="Mật khẩu Admin phải khác mật khẩu xem của Câu Lạc Bộ",
+            )
+        if verify_password(new_password, club.admin_password_hash):
+            raise HTTPException(
+                status_code=400,
+                detail="Mật khẩu Admin mới phải khác mật khẩu hiện tại",
+            )
+        club.admin_password_hash = hash_password(new_password)
+        changed.append("admin_password")
+
+    if not changed:
+        raise HTTPException(status_code=400, detail="Thông tin tài khoản Admin mới không thay đổi")
+
+    record_audit(
+        db,
+        actor=_admin_actor(admin, club),
+        role="club_admin",
+        action="club_update_admin_credentials",
+        club_id=club.id,
+        details="fields=" + ",".join(changed),
+    )
+    db.commit()
+    db.refresh(club)
+    token = create_club_admin_token(club.id, club.admin_username or new_username)
+    return ClubAuthOut(club=ClubOut.model_validate(club), admin_token=token)
+
+
+@router.get("/{club_id}/audit-logs", response_model=list[AuditLogOut])
+def club_audit_logs(
+    club_id: int,
+    limit: int = Query(default=50, ge=1, le=200),
+    action: str | None = Query(default=None),
+    db: Session = Depends(get_db),
+    _admin: dict = Depends(require_club_admin),
+):
+    _get_club(db, club_id)
+    stmt = select(AuditLog).where(AuditLog.club_id == club_id)
+    if action and action.strip():
+        stmt = stmt.where(AuditLog.action == action.strip())
+    return db.scalars(stmt.order_by(AuditLog.id.desc()).limit(limit)).all()
 
 
 @router.get("/{club_id}/admin", response_model=ClubOut)

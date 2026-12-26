@@ -329,9 +329,16 @@ class ClubUpdate(InputModel):
     phone: str | None = None
     sport: str | None = None
     region: str | None = None
+    logo_url: str | None = None
     default_loss_fee_per_player: int | None = None
     view_password: str | None = None
     is_public: bool | None = None
+
+
+class ClubAdminCredentialsUpdate(InputModel):
+    current_password: str
+    new_username: str | None = None
+    new_password: str | None = None
 
 
 class ClubLogin(InputModel):
@@ -401,6 +408,14 @@ class TransactionCreate(InputModel):
     description: str
     date: str | None = None
     recorded_by: str | None = None
+
+
+class TransactionUpdate(InputModel):
+    type: str | None = None
+    category: str | None = None
+    amount: int | None = None
+    description: str | None = None
+    date: str | None = None
 
 
 class TournamentCreate(InputModel):
@@ -524,6 +539,39 @@ class SuperClubCredentialsUpdate(InputModel):
     admin_username: str | None = None
     admin_password: str | None = None
     view_password: str | None = None
+
+
+class SuperClubUpdate(InputModel):
+    name: str | None = None
+    slug: str | None = None
+    description: str | None = None
+    location: str | None = None
+    phone: str | None = None
+    sport: str | None = None
+    region: str | None = None
+    logo_url: str | None = None
+    default_loss_fee_per_player: int | None = None
+    is_public: bool | None = None
+    data_class: str | None = None
+
+
+class SuperTournamentRow(ResponseModel):
+    id: int
+    club_id: int
+    club_name: str
+    club_slug: str
+    name: str
+    sport: str | None = None
+    format: str
+    match_type: str
+    status: str
+    start_date: str | None = None
+    end_date: str | None = None
+    category_count: int = 0
+    team_count: int = 0
+    match_count: int = 0
+    completed_match_count: int = 0
+    created_at: datetime
 
 
 class SuperClubRow(ClubOut):

@@ -106,6 +106,8 @@ def _run_light_migrations() -> None:
             conn.execute(
                 text("ALTER TABLE clubs ADD COLUMN is_public BOOLEAN NOT NULL DEFAULT 0")
             )
+        if "logo_url" not in club_columns:
+            conn.execute(text("ALTER TABLE clubs ADD COLUMN logo_url TEXT"))
 
         # Backfill one default category per tournament and link legacy rows.
         tournament_rows = conn.execute(

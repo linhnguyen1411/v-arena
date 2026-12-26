@@ -1,12 +1,12 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useClub } from '../context/ClubContext.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
-import { FundReport } from '../types/index.ts';
+import { FundReport, Transaction } from '../types/index.ts';
 import { api } from '../services/api.ts';
 import { 
   CircleDollarSign, TrendingUp, TrendingDown, Wallet, Calendar, 
   Plus, Trash2, Award, ShieldAlert, Coins, Filter, ChevronLeft, ChevronRight,
-  Loader2, AlertCircle, CheckCircle2
+  Loader2, AlertCircle, CheckCircle2, Pencil
 } from 'lucide-react';
 import { DateInputVn } from './DateInputVn.tsx';
 
@@ -14,6 +14,20 @@ type PeriodMode = 'all' | 'weekly' | 'monthly' | 'quarterly' | 'yearly';
 type CategoryFilter = 'all' | 'income' | 'expense';
 
 const TX_PAGE_SIZE = 20;
+
+const INCOME_TYPE_OPTIONS = [
+  { value: 'income_match_loss', label: 'Thu tiền phạt thua trận' },
+  { value: 'income_membership', label: 'Thu quỹ hội phí định kỳ' },
+  { value: 'income_sponsor', label: 'Tiền tài trợ / Ủng hộ' },
+];
+
+const EXPENSE_TYPE_OPTIONS = [
+  { value: 'expense_court', label: 'Tiền thuê sân cầu lông' },
+  { value: 'expense_shuttlecock', label: 'Mua ống cầu Yonex / Ba Sao' },
+  { value: 'expense_drinks', label: 'Tiền nước uống / Nước ngọt' },
+  { value: 'expense_prize', label: 'Giải thưởng / Cúp / Huy chương' },
+  { value: 'expense_other', label: 'Chi khác (Ăn uống, giao lưu)' },
+];
 
 function getVietnamTodayString(): string {
   return new Intl.DateTimeFormat('en-CA', {
@@ -109,6 +123,7 @@ export const FundReportView: React.FC = () => {
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('all');
   const [txPage, setTxPage] = useState(1);
   const [showAddTxModal, setShowAddTxModal] = useState(false);
+  const [editingTx, setEditingTx] = useState<Transaction | null>(null);
 
   // New Transaction Form State
   const [txCategory, setTxCategory] = useState<'income' | 'expense' | ''>('');
@@ -126,6 +141,7 @@ export const FundReportView: React.FC = () => {
   };
 
   const openAddTxModal = () => {
+    setEditingTx(null);
     setTxCategory('');
     setTxType('');
     setTxAmount('');
@@ -133,6 +149,23 @@ export const FundReportView: React.FC = () => {
     setTxDate(getVietnamTodayString());
     setTxFormError(null);
     setShowAddTxModal(true);
+  };
+
+  const openEditTxModal = (tx: Transaction) => {
+    setEditingTx(tx);
+    setTxCategory(tx.category);
+    setTxType(tx.type);
+    setTxAmount(tx.amount);
+    setTxDesc(tx.description);
+    setTxDate(tx.date);
+    setTxFormError(null);
+    setShowAddTxModal(true);
+  };
+
+  const closeTxModal = () => {
+    if (submitting) return;
+    setShowAddTxModal(false);
+    setEditingTx(null);
   };
 
   useEffect(() => {
@@ -192,32 +225,45 @@ export const FundReportView: React.FC = () => {
     setSubmitting(true);
     setTxFormError(null);
     try {
-      await api.createTransaction(activeClub.id, {
-        category: txCategory,
-        type: txType,
-        amount,
-        description: txDesc.trim(),
-        date: txDate,
-        recordedBy: activeClub.adminUsername || 'Admin CLB',
-      }, getAuthTokenForClub(activeClub.id));
-
-      setShowAddTxModal(false);
-      showToast('success', 'Đã lưu bút toán vào sổ quỹ.');
+      if (editingTx) {
+        await api.updateTransaction(activeClub.id, editingTx.id, {
+          category: txCategory,
+          type: txType,
+          amount,
+          description: txDesc.trim(),
+          date: txDate,
+        }, getAuthTokenForClub(activeClub.id));
+        setShowAddTxModal(false);
+        setEditingTx(null);
+        showToast('success', 'Đã cập nhật bút toán trong sổ quỹ.');
+      } else {
+        await api.createTransaction(activeClub.id, {
+          category: txCategory,
+          type: txType,
+          amount,
+          description: txDesc.trim(),
+          date: txDate,
+          recordedBy: activeClub.adminUsername || 'Admin CLB',
+        }, getAuthTokenForClub(activeClub.id));
+        setShowAddTxModal(false);
+        showToast('success', 'Đã lưu bút toán vào sổ quỹ.');
+      }
       await loadReport(activeClub.id);
     } catch (err: any) {
-      console.error('Failed to add transaction:', err);
-      setTxFormError(err.message || 'Không thể thêm giao dịch.');
+      console.error('Failed to save transaction:', err);
+      setTxFormError(err.message || 'Không thể lưu giao dịch.');
     } finally {
       setSubmitting(false);
     }
   };
 
-  const handleDeleteTx = async (txId: number) => {
+  const handleDeleteTx = async (tx: Transaction) => {
     if (!activeClub || !isClubAdmin) return;
-    if (!confirm('Bạn có chắc muốn xóa bút toán này khỏi sổ quỹ?')) return;
+    const label = `${tx.description} (${tx.amount.toLocaleString('vi-VN')}đ)`;
+    if (!confirm(`Bạn có chắc muốn xóa bút toán "${label}" khỏi sổ quỹ?`)) return;
 
     try {
-      await api.deleteTransaction(activeClub.id, txId, getAuthTokenForClub(activeClub.id));
+      await api.deleteTransaction(activeClub.id, tx.id, getAuthTokenForClub(activeClub.id));
       showToast('success', 'Đã xóa bút toán.');
       await loadReport(activeClub.id);
     } catch (err: any) {
@@ -807,14 +853,26 @@ export const FundReportView: React.FC = () => {
                         {isIncome ? '+' : '-'}{tx.amount.toLocaleString('vi-VN')}đ
                       </span>
                       {isClubAdmin && (
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteTx(tx.id)}
-                          className="p-1 text-slate-500 hover:text-rose-400 transition cursor-pointer"
-                          title="Xóa bút toán"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        <>
+                          {tx.relatedMatchId == null && (
+                            <button
+                              type="button"
+                              onClick={() => openEditTxModal(tx)}
+                              className="p-1 text-slate-500 hover:text-emerald-400 transition cursor-pointer"
+                              title="Sửa bút toán"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteTx(tx)}
+                            className="p-1 text-slate-500 hover:text-rose-400 transition cursor-pointer"
+                            title="Xóa bút toán"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </>
                       )}
                     </div>
                   </div>
@@ -843,7 +901,7 @@ export const FundReportView: React.FC = () => {
                 <th className="py-2.5 px-3">Nội Dung Thu / Chi</th>
                 <th className="py-2.5 px-3">Người Ghi</th>
                 <th className="py-2.5 px-3 text-right">Số Tiền (VNĐ)</th>
-                {isClubAdmin && <th className="py-2.5 px-2 text-center">Xóa</th>}
+                {isClubAdmin && <th className="py-2.5 px-2 text-center">Sửa / Xóa</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/80">
@@ -884,10 +942,20 @@ export const FundReportView: React.FC = () => {
                         {isIncome ? '+' : '-'}{tx.amount.toLocaleString('vi-VN')} đ
                       </td>
                       {isClubAdmin && (
-                        <td className="py-3 px-2 text-center">
+                        <td className="py-3 px-2 text-center whitespace-nowrap">
+                          {tx.relatedMatchId == null && (
+                            <button
+                              type="button"
+                              onClick={() => openEditTxModal(tx)}
+                              className="p-1 text-slate-500 hover:text-emerald-400 transition cursor-pointer"
+                              title="Sửa bút toán"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                           <button
                             type="button"
-                            onClick={() => handleDeleteTx(tx.id)}
+                            onClick={() => handleDeleteTx(tx)}
                             className="p-1 text-slate-500 hover:text-rose-400 transition cursor-pointer"
                             title="Xóa bút toán"
                           >
@@ -1009,8 +1077,8 @@ export const FundReportView: React.FC = () => {
         <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
           <div className="bg-slate-900 border border-slate-800 rounded-t-3xl sm:rounded-2xl w-full max-w-md p-5 sm:p-6 space-y-4 shadow-2xl">
             <h3 className="text-lg font-bold text-white flex items-center gap-2">
-              <Plus className="w-5 h-5 text-emerald-400" />
-              Thêm Khoản Thu / Chi Mới
+              {editingTx ? <Pencil className="w-5 h-5 text-emerald-400" /> : <Plus className="w-5 h-5 text-emerald-400" />}
+              {editingTx ? 'Sửa Bút Toán Quỹ' : 'Thêm Khoản Thu / Chi Mới'}
             </h3>
 
             <form onSubmit={handleAddTransaction} noValidate className="space-y-4">
@@ -1063,21 +1131,17 @@ export const FundReportView: React.FC = () => {
                   className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
                 >
                   {txCategory === '' && <option value="">-- Chọn loại Thu hoặc Chi --</option>}
-                  {txCategory === 'income' ? (
-                    <>
-                      <option value="income_match_loss">Thu tiền phạt thua trận</option>
-                      <option value="income_membership">Thu quỹ hội phí định kỳ</option>
-                      <option value="income_sponsor">Tiền tài trợ / Ủng hộ</option>
-                    </>
-                  ) : txCategory === 'expense' ? (
-                    <>
-                      <option value="expense_court">Tiền thuê sân cầu lông</option>
-                      <option value="expense_shuttlecock">Mua ống cầu Yonex / Ba Sao</option>
-                      <option value="expense_drinks">Tiền nước uống / Nước ngọt</option>
-                      <option value="expense_prize">Giải thưởng / Cúp / Huy chương</option>
-                      <option value="expense_other">Chi khác (Ăn uống, giao lưu)</option>
-                    </>
-                  ) : null}
+                  {txType &&
+                    !(txCategory === 'income' ? INCOME_TYPE_OPTIONS : txCategory === 'expense' ? EXPENSE_TYPE_OPTIONS : []).some(
+                      (option) => option.value === txType
+                    ) && <option value={txType}>{txType}</option>}
+                  {(txCategory === 'income' ? INCOME_TYPE_OPTIONS : txCategory === 'expense' ? EXPENSE_TYPE_OPTIONS : []).map(
+                    (option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    )
+                  )}
                 </select>
               </div>
 
@@ -1120,13 +1184,15 @@ export const FundReportView: React.FC = () => {
               <div className="flex items-center justify-end gap-3 pt-2">
                 <button
                   type="button"
-                  onClick={() => setShowAddTxModal(false)}
-                  className="px-4 py-2 rounded-lg bg-slate-800 text-slate-300 text-xs font-bold hover:bg-slate-700 cursor-pointer"
+                  onClick={closeTxModal}
+                  disabled={submitting}
+                  className="px-4 py-2 rounded-lg bg-slate-800 text-slate-300 text-xs font-bold hover:bg-slate-700 cursor-pointer disabled:opacity-50"
                 >
                   Hủy
                 </button>
                 <button
                   type="submit"
+                  disabled={submitting}
                   className="px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
                 >
                   {submitting ? (
@@ -1134,6 +1200,8 @@ export const FundReportView: React.FC = () => {
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
                       Đang lưu...
                     </>
+                  ) : editingTx ? (
+                    'Lưu Thay Đổi'
                   ) : (
                     'Lưu Bút Toán'
                   )}

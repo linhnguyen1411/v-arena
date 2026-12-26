@@ -9,6 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .. import config, hlcp, live_hub, satellite, live_rules
+from ..audit import record_audit
 from ..database import get_db
 from ..models import (
     Club,
@@ -1421,10 +1422,11 @@ def update_tournament(
 def delete_tournament(
     tournament_id: int,
     db: Session = Depends(get_db),
-    _admin: dict = Depends(require_tournament_admin),
+    admin: dict = Depends(require_tournament_admin),
 ):
     tournament = _get_tournament(db, tournament_id)
     club_id = tournament.club_id
+    tournament_name = tournament.name
     for assignment in db.scalars(
         select(TournamentMatchReferee).where(
             TournamentMatchReferee.tournament_id == tournament_id
@@ -1460,6 +1462,14 @@ def delete_tournament(
     db.flush()
     db.delete(tournament)
     db.flush()
+    record_audit(
+        db,
+        actor=str(admin.get("username") or "admin"),
+        role="club_admin",
+        action="club_delete_tournament",
+        club_id=club_id,
+        details=f"tournament_id={tournament_id}, name={tournament_name}",
+    )
     recompute_member_stats(db, club_id)
     db.commit()
     publish_tournament_changed(club_id, tournament_id, "deleted")

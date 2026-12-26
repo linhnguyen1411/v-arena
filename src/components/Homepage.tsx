@@ -1122,16 +1122,25 @@ export const Homepage: React.FC<HomepageProps> = ({ onOpenNewClubModal }) => {
                     >
                       <div className="space-y-3">
                         <div className="flex items-start justify-between gap-3">
-                          <div className="min-w-0">
-                            <div className="text-[11px] font-bold uppercase tracking-wider text-orange-400">
-                              {sport.label}
+                          <div className="min-w-0 flex items-center gap-3">
+                            {club.logoUrl && (
+                              <img
+                                src={club.logoUrl}
+                                alt={`Logo ${club.name}`}
+                                className="w-11 h-11 rounded-xl object-cover border border-slate-700 shrink-0"
+                              />
+                            )}
+                            <div className="min-w-0">
+                              <div className="text-[11px] font-bold uppercase tracking-wider text-orange-400">
+                                {sport.label}
+                              </div>
+                              <h3 className="text-lg font-extrabold text-white truncate mt-0.5">
+                                {club.name}
+                              </h3>
+                              <p className="text-xs font-mono text-emerald-400 truncate mt-0.5">
+                                /{club.slug}
+                              </p>
                             </div>
-                            <h3 className="text-lg font-extrabold text-white truncate mt-0.5">
-                              {club.name}
-                            </h3>
-                            <p className="text-xs font-mono text-emerald-400 truncate mt-0.5">
-                              /{club.slug}
-                            </p>
                           </div>
                           <span
                             title="Trang CLB được bảo vệ bằng mật khẩu riêng"

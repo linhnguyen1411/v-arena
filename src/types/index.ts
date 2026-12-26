@@ -409,6 +409,25 @@ export interface SuperOverview {
   recentTransactions: SuperRecentTransaction[];
 }
 
+export interface SuperTournamentRow {
+  id: number;
+  clubId: number;
+  clubName: string;
+  clubSlug: string;
+  name: string;
+  sport: string | null;
+  format: string;
+  matchType: string;
+  status: string;
+  startDate: string | null;
+  endDate: string | null;
+  categoryCount: number;
+  teamCount: number;
+  matchCount: number;
+  completedMatchCount: number;
+  createdAt: string;
+}
+
 export type LiveScoringMode = 'points' | 'games' | 'goals';
 
 export interface LiveRules {

@@ -1,5 +1,7 @@
 export const MAX_TOURNAMENT_BACKGROUND_SOURCE_BYTES = 8 * 1024 * 1024;
 export const MAX_TOURNAMENT_BACKGROUND_DATA_URL_CHARS = 2_000_000;
+export const MAX_CLUB_LOGO_SOURCE_BYTES = 5 * 1024 * 1024;
+export const MAX_CLUB_LOGO_DATA_URL_CHARS = 600_000;
 
 const ALLOWED_BACKGROUND_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 
@@ -60,4 +62,46 @@ export async function compressTournamentBackground(file: File): Promise<string> 
     }
   }
   throw new Error('Ảnh nền quá lớn sau khi nén. Vui lòng chọn ảnh khác gọn hơn.');
+}
+
+export async function compressClubLogo(file: File): Promise<string> {
+  if (!ALLOWED_BACKGROUND_TYPES.has(file.type)) {
+    throw new Error('Chỉ hỗ trợ ảnh JPG, PNG hoặc WebP.');
+  }
+  if (file.size > MAX_CLUB_LOGO_SOURCE_BYTES) {
+    throw new Error('Ảnh logo tối đa 5 MB. Vui lòng chọn ảnh nhỏ hơn.');
+  }
+  const source = await readFileAsDataUrl(file);
+  const image = await loadImage(source);
+  if (!image.width || !image.height) {
+    throw new Error('File ảnh không hợp lệ hoặc bị lỗi. Vui lòng chọn ảnh khác.');
+  }
+
+  const side = Math.min(image.width, image.height);
+  const cropX = (image.width - side) / 2;
+  const cropY = (image.height - side) / 2;
+  const attempts = [
+    { size: 512, quality: 0.85 },
+    { size: 384, quality: 0.8 },
+    { size: 256, quality: 0.75 },
+  ];
+  let compressed = '';
+  for (const attempt of attempts) {
+    const target = Math.max(1, Math.min(attempt.size, Math.round(side)));
+    const canvas = document.createElement('canvas');
+    canvas.width = target;
+    canvas.height = target;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Trình duyệt không hỗ trợ xử lý ảnh. Vui lòng thử trình duyệt khác.');
+    }
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(0, 0, target, target);
+    ctx.drawImage(image, cropX, cropY, side, side, 0, 0, target, target);
+    compressed = canvas.toDataURL('image/jpeg', attempt.quality);
+    if (compressed.length <= MAX_CLUB_LOGO_DATA_URL_CHARS) {
+      return compressed;
+    }
+  }
+  throw new Error('Logo quá lớn sau khi nén. Vui lòng chọn ảnh khác gọn hơn.');
 }

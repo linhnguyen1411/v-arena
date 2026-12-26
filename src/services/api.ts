@@ -12,6 +12,7 @@ import {
   Transaction,
   SuperOverview,
   SuperClubRow,
+  SuperTournamentRow,
   PublicStats,
   PublicUpcomingTournament,
   PublicConfig,
@@ -468,6 +469,35 @@ export const api = {
     return res.json();
   },
 
+  updateClubAdminCredentials: async (
+    clubId: number,
+    data: { currentPassword: string; newUsername?: string; newPassword?: string },
+    token?: string
+  ): Promise<{ club: Club; adminToken: string }> => {
+    const res = await apiFetch(`${API_BASE}/clubs/${clubId}/admin-credentials`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...authHeaders(token),
+      },
+      body: JSON.stringify(data),
+    });
+    if (!res.ok) await parseError(res, 'Không thể cập nhật tài khoản Admin');
+    return res.json();
+  },
+
+  getClubAuditLogs: async (
+    clubId: number,
+    token?: string,
+    limit = 50
+  ): Promise<AuditLogRow[]> => {
+    const res = await apiFetch(`${API_BASE}/clubs/${clubId}/audit-logs?limit=${limit}`, {
+      headers: authHeaders(token),
+    });
+    if (!res.ok) await parseError(res, 'Không thể tải nhật ký hoạt động CLB');
+    return res.json();
+  },
+
   // Members
   getMembers: async (clubId: number, token?: string): Promise<Member[]> => {
     const res = await apiFetch(`${API_BASE}/clubs/${clubId}/members`, {
@@ -570,6 +600,24 @@ export const api = {
       headers: authHeaders(token),
     });
     if (!res.ok) await parseError(res, 'Chỉ Admin mới có quyền xóa giao dịch');
+  },
+
+  updateTransaction: async (
+    clubId: number,
+    txId: number,
+    txData: Partial<Pick<Transaction, 'type' | 'category' | 'amount' | 'description' | 'date'>>,
+    token?: string
+  ): Promise<Transaction> => {
+    const res = await apiFetch(`${API_BASE}/clubs/${clubId}/transactions/${txId}`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        ...authHeaders(token),
+      },
+      body: JSON.stringify(txData),
+    });
+    if (!res.ok) await parseError(res, 'Không thể cập nhật giao dịch');
+    return res.json();
   },
 
   // Tournaments
@@ -1163,6 +1211,28 @@ export const api = {
     });
   },
 
+  superUpdateClub: async (
+    token: string,
+    clubId: number,
+    data: Partial<Club> & { dataClass?: string }
+  ): Promise<Club> => {
+    return superRequest(`/clubs/${clubId}`, token, {
+      method: 'PATCH',
+      body: JSON.stringify(data),
+    });
+  },
+
+  superListTournaments: async (token: string): Promise<SuperTournamentRow[]> => {
+    return superRequest('/tournaments', token);
+  },
+
+  superDeleteTournament: async (
+    token: string,
+    tournamentId: number
+  ): Promise<{ success: boolean; message: string }> => {
+    return superRequest(`/tournaments/${tournamentId}`, token, { method: 'DELETE' });
+  },
+
   superDeleteClub: async (token: string, clubId: number): Promise<{ success: boolean; message: string }> => {
     return superRequest(`/clubs/${clubId}`, token, { method: 'DELETE' });
   },
@@ -1178,8 +1248,18 @@ export const api = {
     });
   },
 
-  superAuditLogs: async (token: string): Promise<AuditLogRow[]> => {
-    return superRequest('/audit-logs', token);
+  superAuditLogs: async (
+    token: string,
+    params?: { limit?: number; clubId?: number; action?: string; role?: string; q?: string }
+  ): Promise<AuditLogRow[]> => {
+    const search = new URLSearchParams();
+    if (params?.limit !== undefined) search.set('limit', String(params.limit));
+    if (params?.clubId !== undefined) search.set('club_id', String(params.clubId));
+    if (params?.action) search.set('action', params.action);
+    if (params?.role) search.set('role', params.role);
+    if (params?.q) search.set('q', params.q);
+    const query = search.toString();
+    return superRequest(`/audit-logs${query ? `?${query}` : ''}`, token);
   },
 
   superChangePassword: async (

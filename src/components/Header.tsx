@@ -82,13 +82,22 @@ export const Header: React.FC<HeaderProps> = ({
               </button>
 
               {activeClub && (
-                <div className="px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-800 min-w-0 max-w-[160px] sm:max-w-xs">
-                  <span className="font-extrabold text-slate-100 truncate block text-xs sm:text-sm leading-tight">
-                    {activeClub.name}
-                  </span>
-                  <span className="text-[10px] font-mono text-emerald-400 truncate block leading-tight">
-                    /{activeClub.slug}
-                  </span>
+                <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-800 min-w-0 max-w-[160px] sm:max-w-xs">
+                  {activeClub.logoUrl && (
+                    <img
+                      src={activeClub.logoUrl}
+                      alt="Logo CLB"
+                      className="w-7 h-7 rounded-lg object-cover border border-slate-700 shrink-0"
+                    />
+                  )}
+                  <div className="min-w-0">
+                    <span className="font-extrabold text-slate-100 truncate block text-xs sm:text-sm leading-tight">
+                      {activeClub.name}
+                    </span>
+                    <span className="text-[10px] font-mono text-emerald-400 truncate block leading-tight">
+                      /{activeClub.slug}
+                    </span>
+                  </div>
                 </div>
               )}
 

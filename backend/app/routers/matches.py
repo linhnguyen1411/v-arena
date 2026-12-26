@@ -3,6 +3,7 @@ from sqlalchemy import delete as sa_delete, func, select
 from sqlalchemy.orm import Session
 
 from .. import hlcp, satellite
+from ..audit import record_audit
 from ..database import get_db
 from ..models import Club, Match, Member, Transaction, utcnow
 from ..schemas import MatchCreate, MatchListOut, MatchOut
@@ -208,7 +209,7 @@ def delete_match(
     club_id: int,
     match_id: int,
     db: Session = Depends(get_db),
-    _admin: dict = Depends(require_club_admin),
+    admin: dict = Depends(require_club_admin),
 ):
     match = db.scalar(select(Match).where(Match.id == match_id, Match.club_id == club_id))
     if match is None:
@@ -223,7 +224,16 @@ def delete_match(
     _revert_member_stats(db, club_id, winning_ids, won=True, fee=match.loss_fee_per_player)
     _revert_member_stats(db, club_id, losing_ids, won=False, fee=match.loss_fee_per_player)
 
+    details = f"match_id={match.id}, {match.team1_name} vs {match.team2_name}, score={match.detail_score}"
     db.execute(sa_delete(Transaction).where(Transaction.related_match_id == match_id))
     db.delete(match)
+    record_audit(
+        db,
+        actor=str(admin.get("username") or "admin"),
+        role="club_admin",
+        action="club_delete_match",
+        club_id=club_id,
+        details=details,
+    )
     db.commit()
     return {"success": True, "message": "Đã xóa trận đấu"}

@@ -74,7 +74,9 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const refreshClubs = useCallback(async () => {
     try {
-      setLoading(true);
+      // Only block the UI with the loading screen on the initial load; later refreshes
+      // must not unmount the current view (it would wipe transient save notices).
+      if (clubsRef.current.length === 0) setLoading(true);
       const data = await api.getClubs();
       clubsRef.current = data;
       setClubs(data);

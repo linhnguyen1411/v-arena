@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
+from ..audit import record_audit
 from ..database import get_db
 from ..models import Club, LiveMatch, Match, Member, TournamentTeam, Transaction
 from ..schemas import MemberCreate, MemberOut, MemberUpdate
@@ -116,7 +117,7 @@ def delete_member(
     club_id: int,
     member_id: int,
     db: Session = Depends(get_db),
-    _admin: dict = Depends(require_club_admin),
+    admin: dict = Depends(require_club_admin),
 ):
     member = db.scalar(
         select(Member).where(Member.id == member_id, Member.club_id == club_id)
@@ -183,6 +184,16 @@ def delete_member(
             ),
         )
 
+    member_id_value = member.id
+    member_name = member.name
     db.delete(member)
+    record_audit(
+        db,
+        actor=str(admin.get("username") or "admin"),
+        role="club_admin",
+        action="club_delete_member",
+        club_id=club_id,
+        details=f"member_id={member_id_value}, name={member_name}",
+    )
     db.commit()
     return Response(status_code=204)
